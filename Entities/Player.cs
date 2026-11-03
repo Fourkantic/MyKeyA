@@ -11,6 +11,8 @@ namespace Ikeya.Entities
 {
     internal class Player
     {
+        public Server _server = new Server();
+
         public Vector2 Position { get; private set; }
 
         public float Speed { get; set; } = 250f;
@@ -70,6 +72,23 @@ namespace Ikeya.Entities
                 new Vector2(32, 32),
                 SpriteEffects.None,
                 0f);
+        }
+
+        public void HostGame() 
+        {
+            _server.Start();
+            ConnectToServer();
+        } 
+
+        public void ConnectToServer(
+            string host = "127.0.0.1",
+            int port = 9050,
+            string connectionKey = "MyGame-v1")
+        {
+            if (_client == null || !_client.IsRunning)
+                return;
+
+            _client.Connect(host, port, connectionKey);
         }
     }
 }
