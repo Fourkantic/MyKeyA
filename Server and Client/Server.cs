@@ -9,6 +9,8 @@ namespace Ikeya
         private readonly EventBasedNetListener listener;
         private readonly NetManager server;
 
+        private readonly string secretKey = "MyGame-v1";
+
         public bool IsRunning { get; private set; }
 
         public Server()
@@ -18,9 +20,9 @@ namespace Ikeya
 
             listener.ConnectionRequestEvent += request =>
             {
-                if (server.ConnectedPeersCount < 8)
+                if (server.ConnectedPeersCount < 4)
                 {
-                    request.AcceptIfKey("MyGame-v1");
+                    request.AcceptIfKey(secretKey);
                 }
                 else
                 {

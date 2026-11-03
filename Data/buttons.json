@@ -1,0 +1,44 @@
+{
+  "Buttons": [
+    {
+      "Id": "HostButton",
+      "X": 810,
+      "Y": 400,
+      "Width": 300,
+      "Height": 60,
+      "Text": "Host Game"
+    },
+    {
+      "Id": "JoinButton",
+      "X": 810,
+      "Y": 480,
+      "Width": 300,
+      "Height": 60,
+      "Text": "Join Game"
+    },
+    {
+      "Id": "SettingsButton",
+      "X": 810,
+      "Y": 560,
+      "Width": 300,
+      "Height": 60,
+      "Text": "Settings"
+    },
+    {
+      "Id": "ExitGameButton",
+      "X": 810,
+      "Y": 640,
+      "Width": 300,
+      "Height": 60,
+      "Text": "Exit Game"
+    }
+  ],
+  "_commentedOutExample": {
+    "Id": "OldPlayButton",
+    "X": 810,
+    "Y": 460,
+    "Width": 300,
+    "Height": 60,
+    "Text": "Play"
+  }
+}

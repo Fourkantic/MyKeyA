@@ -1,12 +1,15 @@
-﻿using System;
-using System.Collections.Generic;
-using System.Linq;
-using System.Text;
-using System.Threading.Tasks;
-
-namespace Ikeya.UI
+﻿namespace Ikeya.UI
 {
     internal class MenuManager
     {
+        internal enum MenuState
+        {
+            None,
+            MainMenu,
+            Lobby,
+            Playing,
+            Paused,
+            
+        }
     }
 }
