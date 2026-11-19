@@ -11,8 +11,6 @@ namespace Ikeya.Entities
 {
     internal class Player
     {
-        public Server _server = new Server();
-
         public Vector2 Position { get; private set; }
 
         public float Speed { get; set; } = 250f;

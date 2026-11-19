@@ -14,6 +14,10 @@ namespace Ikeya
 
         private Texture2D _playerTexture;
 
+        public Difficulty Difficulty { get; private set; } = Difficulty.Normal;
+
+        public Client Client => _client;
+
         public GameManager(Vector2 playerStartingPosition)
         {
             _server = new Server();
@@ -29,29 +33,58 @@ namespace Ikeya
             _playerTexture.SetData(new[] { Color.White });
         }
 
-        public void StartServer(int port = 9050)
+        // Called from the menu when a new run begins
+        public void StartRun(Difficulty difficulty)
         {
-            _server.Start(port);
+            Difficulty = difficulty;
         }
 
-        public void StopServer()
+        // --- Multiplayer lobby --- //
+
+        // Starts a lobby server on this PC and joins it as the host
+        public bool HostLobby(string playerName, out string error)
         {
+            LeaveLobby();
+
+            try
+            {
+                _server.Start(Server.DefaultPort);
+            }
+            catch (InvalidOperationException)
+            {
+                error = $"Couldn't host: port {Server.DefaultPort} is already in use.";
+                return false;
+            }
+
+            _client.Connect("127.0.0.1", Server.DefaultPort, playerName);
+            error = null;
+            return true;
+        }
+
+        public void JoinLobby(string host, int port, string playerName)
+        {
+            LeaveLobby();
+            _client.Connect(host, port, playerName);
+        }
+
+        // Leaves the current lobby. If we are hosting, this closes it for everyone.
+        public void LeaveLobby()
+        {
+            _client.Leave();
             _server.Stop();
         }
 
-        public void ConnectToServer(
-            string host = "127.0.0.1",
-            int port = 9050,
-            string connectionKey = "MyGame-v1")
+        // Runs every frame, also while in menus, so the lobby keeps working
+        public void UpdateNetwork(GameTime gameTime)
         {
-            _client.Connect(host, port, connectionKey);
+            _server.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
+            _client.Update();
         }
 
+        // Gameplay, only runs while playing
         public void Update(GameTime gameTime)
         {
             _player.Update(gameTime);
-            _server.Update();
-            _client.Update();
         }
 
         public void Draw(SpriteBatch spriteBatch)

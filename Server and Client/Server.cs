@@ -1,109 +1,231 @@
 ﻿using LiteNetLib;
 using LiteNetLib.Utils;
 using System;
+using System.Collections.Generic;
 
 namespace Ikeya
 {
-    internal class Server : IDisposable
+    // Runs on the host's PC. Owns the lobby: who is in it, the difficulty and the start countdown.
+    // The host also connects to this server with its own Client, so every player is handled the same way.
+    internal sealed class Server : IDisposable
     {
-        private readonly EventBasedNetListener listener;
-        private readonly NetManager server;
+        public const int DefaultPort = 9050;
+        public const int MaxPlayers = 4;
+        public const int MinPlayersToStart = 2;
+        public const float CountdownSeconds = 3f;
+        public const string ConnectionKey = "MyKeyA-v1";
 
-        private readonly string secretKey = "MyGame-v1";
+        private sealed class LobbyPlayer
+        {
+            public NetPeer Peer;
+            public string Name;
+        }
 
-        public bool IsRunning { get; private set; }
+        private readonly EventBasedNetListener _listener;
+        private readonly NetManager _server;
+        private readonly NetDataWriter _writer = new();
+
+        // Join order. The first player is the host.
+        private readonly List<LobbyPlayer> _players = new();
+
+        private Difficulty _difficulty;
+        private float _countdown = -1f;
+        private bool _gameStarted;
+
+        public bool IsRunning => _server.IsRunning;
 
         public Server()
         {
-            listener = new EventBasedNetListener();
-            server = new NetManager(listener);
+            _listener = new EventBasedNetListener();
+            _server = new NetManager(_listener);
 
-            listener.ConnectionRequestEvent += request =>
+            _listener.ConnectionRequestEvent += OnConnectionRequest;
+
+            _listener.PeerConnectedEvent += peer => BroadcastLobbyState();
+
+            _listener.PeerDisconnectedEvent += (peer, info) => OnPeerDisconnected(peer);
+
+            _listener.NetworkReceiveEvent += (peer, reader, channel, deliveryMethod) =>
             {
-                if (server.ConnectedPeersCount < 4)
+                try
                 {
-                    request.AcceptIfKey(secretKey);
+                    HandleMessage(peer, reader);
                 }
-                else
+                finally
                 {
-                    request.Reject();
+                    reader.Recycle();
                 }
             };
-
-            listener.PeerConnectedEvent += peer =>
-            {
-                Console.WriteLine(
-                    $"Client connected: {peer.Address}:{peer.Port}");
-
-                var writer = new NetDataWriter();
-                writer.Put("Welcome to the server!");
-
-                peer.Send(
-                    writer,
-                    DeliveryMethod.ReliableOrdered);
-            };
-
-            listener.PeerDisconnectedEvent +=
-                (peer, disconnectInfo) =>
-                {
-                    Console.WriteLine(
-                        $"Client disconnected: {peer.Address}:{peer.Port}");
-                };
-
-            listener.NetworkReceiveEvent +=
-                (peer, reader, channel, deliveryMethod) =>
-                {
-                    try
-                    {
-                        string message = reader.GetString();
-
-                        Console.WriteLine(
-                            $"Received from {peer.Address}:{peer.Port}: {message}");
-
-                        var response = new NetDataWriter();
-                        response.Put("Server received: " + message);
-
-                        peer.Send(
-                            response,
-                            DeliveryMethod.ReliableOrdered);
-                    }
-                    finally
-                    {
-                        reader.Recycle();
-                    }
-                };
         }
 
-        public void Start(int port = 9050)
+        public void Start(int port = DefaultPort)
         {
             if (IsRunning)
                 return;
 
-            if (!server.Start(port))
-                throw new InvalidOperationException(
-                    $"Could not start server on port {port}.");
+            _players.Clear();
+            _difficulty = Difficulty.Normal;
+            _countdown = -1f;
+            _gameStarted = false;
 
-            IsRunning = true;
-
-            Console.WriteLine(
-                $"Server running on UDP port {port}");
-        }
-
-        public void Update()
-        {
-            if (IsRunning)
-                server.PollEvents();
+            if (!_server.Start(port))
+                throw new InvalidOperationException($"Could not start server on port {port}.");
         }
 
         public void Stop()
         {
+            if (IsRunning)
+                _server.Stop();
+
+            _players.Clear();
+        }
+
+        public void Update(float deltaTime)
+        {
             if (!IsRunning)
                 return;
 
-            server.Stop();
-            IsRunning = false;
+            _server.PollEvents();
+            UpdateCountdown(deltaTime);
+        }
 
-            Console.WriteLine("Server stopped.");
+        private void OnConnectionRequest(ConnectionRequest request)
+        {
+            string rejectReason = null;
+
+            if (_gameStarted)
+                rejectReason = "The game has already started.";
+            else if (_players.Count >= MaxPlayers)
+                rejectReason = "The lobby is full.";
+            else if (!request.Data.TryGetString(out string key) || key != ConnectionKey)
+                rejectReason = "Your game version doesn't match the host's.";
+
+            if (rejectReason != null)
+            {
+                _writer.Reset();
+                _writer.Put(rejectReason);
+                request.Reject(_writer);
+                return;
+            }
+
+            request.Data.TryGetString(out string name);
+
+            NetPeer peer = request.Accept();
+            _players.Add(new LobbyPlayer
+            {
+                Peer = peer,
+                Name = CleanName(name, _players.Count + 1),
+            });
+        }
+
+        private void OnPeerDisconnected(NetPeer peer)
+        {
+            _players.RemoveAll(p => p.Peer == peer);
+
+            if (_countdown >= 0f && _players.Count < MinPlayersToStart)
+                _countdown = -1f;
+
+            BroadcastLobbyState();
+        }
+
+        private void HandleMessage(NetPeer peer, NetPacketReader reader)
+        {
+            if (!reader.TryGetByte(out byte typeByte))
+                return;
+
+            // Everything clients can currently send is a host-only lobby action
+            bool isHost = _players.Count > 0 && _players[0].Peer == peer;
+            if (!isHost || _gameStarted)
+                return;
+
+            switch ((MessageType)typeByte)
+            {
+                case MessageType.RequestStart:
+                    if (_countdown < 0f && _players.Count >= MinPlayersToStart)
+                    {
+                        _countdown = CountdownSeconds;
+                        BroadcastLobbyState();
+                    }
+                    break;
+
+                case MessageType.CancelStart:
+                    if (_countdown >= 0f)
+                    {
+                        _countdown = -1f;
+                        BroadcastLobbyState();
+                    }
+                    break;
+
+                case MessageType.SetDifficulty:
+                    if (_countdown < 0f &&
+                        reader.TryGetByte(out byte difficulty) &&
+                        Enum.IsDefined(typeof(Difficulty), (int)difficulty))
+                    {
+                        _difficulty = (Difficulty)difficulty;
+                        BroadcastLobbyState();
+                    }
+                    break;
+            }
+        }
+
+        private void UpdateCountdown(float deltaTime)
+        {
+            if (_countdown < 0f)
+                return;
+
+            int secondsBefore = (int)MathF.Ceiling(_countdown);
+            _countdown -= deltaTime;
+
+            if (_countdown <= 0f)
+            {
+                _countdown = -1f;
+                _gameStarted = true;
+
+                _writer.Reset();
+                _writer.Put((byte)MessageType.StartGame);
+                _writer.Put((byte)_difficulty);
+                SendToAll(_writer);
+            }
+            else if ((int)MathF.Ceiling(_countdown) != secondsBefore)
+            {
+                BroadcastLobbyState();
+            }
+        }
+
+        // Each player gets the same list, plus which entry is themselves
+        private void BroadcastLobbyState()
+        {
+            for (int i = 0; i < _players.Count; i++)
+            {
+                _writer.Reset();
+                _writer.Put((byte)MessageType.LobbyState);
+                _writer.Put((byte)i);
+                _writer.Put((byte)_players.Count);
+
+                foreach (LobbyPlayer player in _players)
+                    _writer.Put(player.Name);
+
+                _writer.Put((byte)_difficulty);
+                _writer.Put(_countdown);
+
+                _players[i].Peer.Send(_writer, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        private void SendToAll(NetDataWriter writer)
+        {
+            foreach (LobbyPlayer player in _players)
+                player.Peer.Send(writer, DeliveryMethod.ReliableOrdered);
+        }
+
+        private static string CleanName(string name, int playerNumber)
+        {
+            name = name?.Trim() ?? "";
+
+            if (name.Length > GameSettings.MaxNameLength)
+                name = name.Substring(0, GameSettings.MaxNameLength);
+
+            return name.Length == 0 ? $"Player {playerNumber}" : name;
         }
 
         public void Dispose()

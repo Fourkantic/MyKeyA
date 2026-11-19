@@ -1,55 +1,98 @@
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using System;
+using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using System.Text.Json;
+using MenuState = Ikeya.UI.MenuManager.MenuState;
 
 namespace Ikeya.UI
 {
-    // This class handles the creation, positioning, and event mapping 
-    // of all user interface elements (buttons, menus, dialogue boxes) for the game.
+    // This class handles the creation, positioning, and event mapping
+    // of all user interface elements (buttons, text boxes) for the game.
     internal class SetupUI
     {
-        private Game1 _game;
-        private GameManager _gameManager;
-        private Button _button;
+        private readonly Game1 _game;
+        private readonly GameManager _gameManager;
+        private readonly MenuManager _menuManager;
+        private readonly GameSettings _settings;
 
-        // --- Button variables --- //
+        // Which elements are shown on which menu screen
+        private readonly Dictionary<MenuState, Button[]> _menuButtons = new();
+        private readonly Dictionary<MenuState, TextBox[]> _menuTextBoxes = new();
+
+        private readonly List<Button> _allButtons = new();
+        private readonly List<TextBox> _allTextBoxes = new();
+
+        // --- UI element variables --- //
+        // Assigned through reflection in InitButtons, based on the Id in Data/buttons.json
+        // Ex: "PlayButton" -> "_playButton"
+#pragma warning disable CS0649
         // Main Menu
         internal Button _playButton;
         internal Button _settingsButton;
         internal Button _exitButton;
 
-        // Play menu
+        // Gamemode menu
         internal Button _singlePlayerButton;
         internal Button _multiplayerButton;
         /// backButton
 
-        // Diffuculy menu
+        // Difficulty menu
         internal Button _normalButton;
         internal Button _hardButton;
         /// backButton
 
-        // Other buttons
-        internal Button _backButton;
+        // Exit confirmation
+        internal Button _exitYesButton;
+        internal Button _exitNoButton;
+
+        // Multiplayer menu
+        internal Button _hostButton;
+        internal Button _joinButton;
+        /// backButton
+
+        // Join menu
+        internal TextBox _lobbyCodeTextBox;
+        internal Button _pasteCodeButton;
+        internal Button _joinLobbyButton;
+        internal Button _joinBackButton;
+
+        // Lobby
+        internal Button _copyCodeButton;
+        internal Button _switchNetworkButton;
+        internal Button _difficultyToggleButton;
+        internal Button _startGameButton;
+        internal Button _leaveLobbyButton;
 
         // Settings Menu
-        /// setting buttons will go here
-        
+        internal TextBox _nameTextBox;
+        internal Button _masterDownButton;
+        internal Button _masterUpButton;
+        internal Button _musicDownButton;
+        internal Button _musicUpButton;
+        internal Button _sfxDownButton;
+        internal Button _sfxUpButton;
+        internal Button _fullscreenButton;
+        internal Button _settingsBackButton;
 
+        // Other buttons
+        internal Button _backButton;
+#pragma warning restore CS0649
 
-        public SetupUI(Game1 game, GameManager gameManager, Button button)
+        public SetupUI(Game1 game, GameManager gameManager, MenuManager menuManager, GameSettings settings)
         {
             _game = game;
             _gameManager = gameManager;
-            _button = button;
+            _menuManager = menuManager;
+            _settings = settings;
         }
 
-        // Initially creates and sets positions for all UI buttons in the game
+        // Initially creates and sets positions for all UI elements in the game
         public void InitButtons(SpriteFont font, Texture2D buttonTexture)
         {
-            // Use this path: "C: \Users\milo.sandengrip\github\repos\TheMansion_MG\TheMansion_MG\Content\data\buttons.json"
-            string jsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Content", "data", "buttons.json");
+            string jsonPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data", "buttons.json");
             string jsonString = File.ReadAllText(jsonPath);
             UIConfig config = JsonSerializer.Deserialize<UIConfig>(jsonString);
 
@@ -62,104 +105,353 @@ namespace Ikeya.UI
 
                 Button newButton = new Button(rect, btn.Text, font, buttonTexture, backgroundColor: bg, textColor: fg, hoverColor: hov);
 
-                // Dynamically assign the buttons to the corresponding fields in the SetupUI class based on their Id
-                // Ex: "PlayButton" -> "_playButton"
-                string fieldName = "_" + char.ToLower(btn.Id[0]) + btn.Id.Substring(1);
-                var field = GetType().GetField(fieldName, System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance);
-                
-                if (field != null)
-                {
-                    field.SetValue(this, newButton);
-                }
+                if (AssignField(btn.Id, newButton))
+                    _allButtons.Add(newButton);
             }
 
-            // Map standard Action logic to each button
+            foreach (var box in config.TextBoxes)
+            {
+                Rectangle rect = new Rectangle(box.X, box.Y, box.Width, box.Height);
+                TextBox newTextBox = new TextBox(rect, box.Text, font, buttonTexture);
+
+                if (AssignField(box.Id, newTextBox))
+                    _allTextBoxes.Add(newTextBox);
+            }
+
+            ValidateFields();
+
+            // Map standard Action logic to each element
             SetupButtonActions();
+            SetupTextBoxes();
+            SetupNetworkEvents();
+            GroupByMenu();
+        }
+
+        public IReadOnlyList<Button> GetButtons(MenuState menu)
+        {
+            return _menuButtons.TryGetValue(menu, out Button[] buttons)
+                ? buttons
+                : Array.Empty<Button>();
+        }
+
+        public IReadOnlyList<TextBox> GetTextBoxes(MenuState menu)
+        {
+            return _menuTextBoxes.TryGetValue(menu, out TextBox[] boxes)
+                ? boxes
+                : Array.Empty<TextBox>();
+        }
+
+        // Called when the window size changes so mouse clicks keep lining up with the scaled menu
+        public void SetScaleMatrix(Matrix scaleMatrix)
+        {
+            foreach (Button button in _allButtons)
+                button.ScaleMatrix = scaleMatrix;
+
+            foreach (TextBox textBox in _allTextBoxes)
+                textBox.ScaleMatrix = scaleMatrix;
+        }
+
+        // Called by MenuManager whenever a menu is opened
+        public void OnMenuOpened(MenuState menu)
+        {
+            switch (menu)
+            {
+                case MenuState.Join:
+                    _lobbyCodeTextBox.IsFocused = true;
+                    break;
+
+                case MenuState.Lobby:
+                    _copyCodeButton.SetText("Copy code");
+                    break;
+
+                case MenuState.Settings:
+                    _nameTextBox.SetText(_settings.PlayerName);
+                    break;
+            }
+        }
+
+        // Updates button text / enabled / visible state for the current menu, once per frame
+        public void RefreshDynamicElements(MenuState menu)
+        {
+            switch (menu)
+            {
+                case MenuState.Settings:
+                    _fullscreenButton.SetText(_settings.Fullscreen ? "Fullscreen: On" : "Fullscreen: Off");
+                    _masterDownButton.IsEnabled = _settings.MasterVolume > 0;
+                    _masterUpButton.IsEnabled = _settings.MasterVolume < 100;
+                    _musicDownButton.IsEnabled = _settings.MusicVolume > 0;
+                    _musicUpButton.IsEnabled = _settings.MusicVolume < 100;
+                    _sfxDownButton.IsEnabled = _settings.SfxVolume > 0;
+                    _sfxUpButton.IsEnabled = _settings.SfxVolume < 100;
+                    break;
+
+                case MenuState.Join:
+                    bool connecting = _gameManager.Client.IsConnecting;
+                    _joinLobbyButton.IsEnabled = !connecting && _lobbyCodeTextBox.Text.Length > 0;
+                    _joinLobbyButton.SetText(connecting ? "Joining..." : "Join");
+                    break;
+
+                case MenuState.Lobby:
+                    RefreshLobbyElements();
+                    break;
+            }
+        }
+
+        private void RefreshLobbyElements()
+        {
+            LobbyState lobby = _gameManager.Client.Lobby;
+            bool isHost = lobby?.IsHost == true;
+            bool countingDown = lobby?.IsCountingDown == true;
+
+            _copyCodeButton.IsVisible = isHost;
+
+            _switchNetworkButton.IsVisible = isHost && _menuManager.HasMultipleNetworks;
+            _switchNetworkButton.SetText("Network: " + Shorten(_menuManager.CurrentNetworkName, 10));
+
+            _difficultyToggleButton.IsVisible = isHost;
+            _difficultyToggleButton.IsEnabled = !countingDown;
+            if (lobby != null)
+                _difficultyToggleButton.SetText($"Difficulty: {lobby.Difficulty}");
+
+            _startGameButton.IsVisible = isHost;
+            _startGameButton.IsEnabled = countingDown || lobby?.CanStart == true;
+            _startGameButton.SetText(countingDown ? "Cancel" : "Start Game");
         }
 
         // This defines what code runs when a user clicks the specified button
         private void SetupButtonActions()
         {
-            //_playButton.OnClick = () =>
-            //{
-            //    _game._previousMenuState = _game._menuState;
-            //    _game._menuState = Game1.MenuScreen.Hidden;
-            //    _game.ChangeGameState(Game1.GameState.Started);
-            //};
+            // Main menu
+            _playButton.OnClick = () => _menuManager.OpenMenu(MenuState.Gamemode);
+            _settingsButton.OnClick = () => _menuManager.OpenMenu(MenuState.Settings);
+            _exitButton.OnClick = () => _menuManager.OpenMenu(MenuState.ExitConfirm);
 
-            //_settingsButton.OnClick = () =>
-            //{
-            //    _game._previousMenuState = _game._menuState;
-            //    _game._menuState = Game1.MenuScreen.Settings;
-            //};
+            // Gamemode
+            _singlePlayerButton.OnClick = () => _menuManager.OpenMenu(MenuState.Difficulty);
+            _multiplayerButton.OnClick = () => _menuManager.OpenMenu(MenuState.Multiplayer);
 
+            // Difficulty (singleplayer)
+            _normalButton.OnClick = () => StartGame(Difficulty.Normal);
+            _hardButton.OnClick = () => StartGame(Difficulty.Hard);
 
+            // Exit confirmation
+            _exitYesButton.OnClick = () => _game.Exit();
+            _exitNoButton.OnClick = () => _menuManager.Back();
 
+            // Multiplayer
+            _hostButton.OnClick = () =>
+            {
+                if (_gameManager.HostLobby(_settings.DisplayName, out string error))
+                    _menuManager.OpenMenu(MenuState.Lobby);
+                else
+                    _menuManager.StatusMessage = error;
+            };
+            _joinButton.OnClick = () => _menuManager.OpenMenu(MenuState.Join);
 
+            // Join
+            _pasteCodeButton.OnClick = () =>
+            {
+                _lobbyCodeTextBox.SetText("");
+                _lobbyCodeTextBox.Paste(LobbyCode.Format(Clipboard.GetText()));
+                _lobbyCodeTextBox.IsFocused = true;
+            };
+            _joinLobbyButton.OnClick = TryJoinLobby;
+            _joinBackButton.OnClick = () =>
+            {
+                _gameManager.LeaveLobby(); // cancels a join in progress
+                _menuManager.Back();
+            };
 
-            // test
-            //_fullscreenDropdownButton.OnClick = () =>
-            //{
-            //    // Toggles whether dropdown options are drawn/interactable
-            //    _showFullscreenOptions = !_showFullscreenOptions;
-            //};
+            // Lobby
+            _copyCodeButton.OnClick = () =>
+            {
+                if (Clipboard.SetText(_menuManager.CurrentLobbyCode))
+                    _copyCodeButton.SetText("Copied!");
+            };
+            _switchNetworkButton.OnClick = () =>
+            {
+                _menuManager.NextNetwork();
+                _copyCodeButton.SetText("Copy code");
+            };
+            _difficultyToggleButton.OnClick = () =>
+            {
+                LobbyState lobby = _gameManager.Client.Lobby;
+                if (lobby == null) return;
 
-            //_backButton.OnClick = () =>
-            //{
-            //    // Revert to whichever menu we were previously on (E.g MainMenu or Pause Menu)
-            //    _game._menuState = _game._previousMenuState;
-            //};
+                _gameManager.Client.SetDifficulty(
+                    lobby.Difficulty == Difficulty.Normal ? Difficulty.Hard : Difficulty.Normal);
+            };
+            _startGameButton.OnClick = () =>
+            {
+                if (_gameManager.Client.Lobby?.IsCountingDown == true)
+                    _gameManager.Client.CancelStart();
+                else
+                    _gameManager.Client.RequestStart();
+            };
+            _leaveLobbyButton.OnClick = () =>
+            {
+                _gameManager.LeaveLobby();
+                _menuManager.ReturnTo(MenuState.Multiplayer);
+            };
 
-            //_exitGameButton.OnClick = () =>
-            //{
-            //    _showExitOption = !_showExitOption;
-            //};
+            // Settings
+            _masterDownButton.OnClick = () => ChangeVolume(v => _settings.MasterVolume = GameSettings.StepVolume(_settings.MasterVolume, v), -1);
+            _masterUpButton.OnClick = () => ChangeVolume(v => _settings.MasterVolume = GameSettings.StepVolume(_settings.MasterVolume, v), 1);
+            _musicDownButton.OnClick = () => ChangeVolume(v => _settings.MusicVolume = GameSettings.StepVolume(_settings.MusicVolume, v), -1);
+            _musicUpButton.OnClick = () => ChangeVolume(v => _settings.MusicVolume = GameSettings.StepVolume(_settings.MusicVolume, v), 1);
+            _sfxDownButton.OnClick = () => ChangeVolume(v => _settings.SfxVolume = GameSettings.StepVolume(_settings.SfxVolume, v), -1);
+            _sfxUpButton.OnClick = () => ChangeVolume(v => _settings.SfxVolume = GameSettings.StepVolume(_settings.SfxVolume, v), 1);
 
-            //_exitYes.OnClick = () =>
-            //{
-            //    _game.Exit(); // Closes the game
-            //};
+            _fullscreenButton.OnClick = () =>
+            {
+                _settings.Fullscreen = !_settings.Fullscreen;
+                _game.ApplyDisplayMode();
+                _settings.Save();
+            };
+            _settingsBackButton.OnClick = () => _menuManager.Back();
 
-            //_exitNo.OnClick = () =>
-            //{
-            //    _showExitOption = false; // Cancels the exit prompt
-            //};
+            // Shared
+            _backButton.OnClick = () => _menuManager.Back();
+        }
 
-            //_resumeButton.OnClick = () =>
-            //{
-            //    // Unpauses
-            //    _game._previousMenuState = _game._menuState;
-            //    _game.ChangeGameState(Game1.GameState.Started);
-            //};
+        private void SetupTextBoxes()
+        {
+            _lobbyCodeTextBox.MaxLength = 11; // "XXXXX-XXXXX"
+            _lobbyCodeTextBox.CharFilter = c =>
+                char.IsAsciiLetterOrDigit(c) || c == '-' ? char.ToUpperInvariant(c) : null;
+            _lobbyCodeTextBox.OnSubmit = TryJoinLobby;
+            _lobbyCodeTextBox.OnTextChanged = _ => _menuManager.StatusMessage = "";
 
-            //_pauseSettingsButton.OnClick = () =>
-            //{
-            //    _game._previousMenuState = _game._menuState;
-            //    _game._menuState = Game1.MenuScreen.Settings;
-            //};
+            _nameTextBox.MaxLength = GameSettings.MaxNameLength;
+            _nameTextBox.CharFilter = c =>
+                char.IsAsciiLetterOrDigit(c) || c == ' ' || c == '-' || c == '_' || c == '.' ? c : null;
+            _nameTextBox.SetText(_settings.PlayerName);
+            _nameTextBox.OnTextChanged = text =>
+            {
+                _settings.PlayerName = text;
+                _settings.Save();
+            };
+        }
 
-            //_mainMenuButton.OnClick = () =>
-            //{
-            //    // Reset game (wipes progress/data) and return to main menu
-            //    _gameManager.ResetGame();
+        // Reacts to what the lobby server tells us
+        private void SetupNetworkEvents()
+        {
+            Client client = _gameManager.Client;
 
-            //    // Switch back to the main menu UI
-            //    _game._previousMenuState = _game._menuState;
-            //    _game._menuState = Game1.MenuScreen.MainMenu;
-            //    _game.ChangeGameState(Game1.GameState.MainMenu);
-            //};
+            // A joining player enters the lobby screen once the server has accepted them
+            client.LobbyUpdated += _ =>
+            {
+                if (_menuManager.CurrentMenu == MenuState.Join)
+                    _menuManager.OpenMenu(MenuState.Lobby);
+            };
 
-            //_pauseExitButton.OnClick = () =>
-            //{
-            //    _showExitOption = !_showExitOption; // Toggle exit prompt
-            //};
+            client.GameStarted += difficulty => StartGame(difficulty);
 
-            //_testButton.OnClick = () =>
-            //{
-            //    // Example of starting a dialogue sequence when clicking a button
+            client.Disconnected += reason =>
+            {
+                MenuState menu = _menuManager.CurrentMenu;
 
-            //    _game._dialogue.StartDialouge(_game._dialogue._foyerDialouge, "Foyer");
-            //};
+                // Gameplay isn't networked yet, so a disconnect mid-game doesn't change anything
+                if (menu == MenuState.Playing)
+                    return;
+
+                _gameManager.LeaveLobby();
+
+                if (menu == MenuState.Lobby)
+                    _menuManager.ReturnTo(MenuState.Multiplayer);
+
+                _menuManager.StatusMessage = reason;
+            };
+        }
+
+        private void TryJoinLobby()
+        {
+            if (_gameManager.Client.IsConnecting)
+                return;
+
+            if (!LobbyCode.TryDecode(_lobbyCodeTextBox.Text, out var address, out int port))
+            {
+                _menuManager.StatusMessage = "That lobby code isn't valid.";
+                return;
+            }
+
+            _menuManager.StatusMessage = "Joining lobby...";
+            _gameManager.JoinLobby(address.ToString(), port, _settings.DisplayName);
+        }
+
+        private void StartGame(Difficulty difficulty)
+        {
+            _gameManager.StartRun(difficulty);
+            _menuManager.StartGame();
+        }
+
+        private void ChangeVolume(Action<int> change, int direction)
+        {
+            change(direction);
+            _settings.ApplyAudio();
+            _settings.Save();
+        }
+
+        private void GroupByMenu()
+        {
+            _menuButtons[MenuState.MainMenu] = new[] { _playButton, _settingsButton, _exitButton };
+            _menuButtons[MenuState.Gamemode] = new[] { _singlePlayerButton, _multiplayerButton, _backButton };
+            _menuButtons[MenuState.Difficulty] = new[] { _normalButton, _hardButton, _backButton };
+            _menuButtons[MenuState.ExitConfirm] = new[] { _exitYesButton, _exitNoButton };
+            _menuButtons[MenuState.Multiplayer] = new[] { _hostButton, _joinButton, _backButton };
+            _menuButtons[MenuState.Join] = new[] { _pasteCodeButton, _joinLobbyButton, _joinBackButton };
+            _menuButtons[MenuState.Lobby] = new[]
+            {
+                _copyCodeButton, _switchNetworkButton, _difficultyToggleButton, _startGameButton, _leaveLobbyButton,
+            };
+            _menuButtons[MenuState.Settings] = new[]
+            {
+                _masterDownButton, _masterUpButton,
+                _musicDownButton, _musicUpButton,
+                _sfxDownButton, _sfxUpButton,
+                _fullscreenButton, _settingsBackButton,
+            };
+
+            _menuTextBoxes[MenuState.Join] = new[] { _lobbyCodeTextBox };
+            _menuTextBoxes[MenuState.Settings] = new[] { _nameTextBox };
+        }
+
+        // Puts an element from buttons.json into the field with the matching name
+        private bool AssignField(string id, object element)
+        {
+            string fieldName = "_" + char.ToLower(id[0]) + id.Substring(1);
+            FieldInfo field = GetType().GetField(fieldName, BindingFlags.NonPublic | BindingFlags.Instance);
+
+            if (field != null && field.FieldType == element.GetType())
+            {
+                field.SetValue(this, element);
+                return true;
+            }
+
+            System.Diagnostics.Debug.WriteLine($"[SetupUI] No field '{fieldName}' for Id '{id}', element not used.");
+            return false;
+        }
+
+        // Fails with a clear message if a field has no entry in buttons.json
+        private void ValidateFields()
+        {
+            var missing = new List<string>();
+
+            foreach (FieldInfo field in GetType().GetFields(BindingFlags.NonPublic | BindingFlags.Instance))
+            {
+                bool isElement = field.FieldType == typeof(Button) || field.FieldType == typeof(TextBox);
+                if (isElement && field.GetValue(this) == null)
+                    missing.Add(field.Name);
+            }
+
+            if (missing.Count > 0)
+                throw new InvalidOperationException(
+                    "Missing entries in Data/buttons.json for fields: " + string.Join(", ", missing));
+        }
+
+        private static string Shorten(string text, int maxLength)
+        {
+            return text.Length <= maxLength ? text : text.Substring(0, maxLength - 3) + "...";
         }
     }
 }
