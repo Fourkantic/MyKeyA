@@ -21,7 +21,7 @@ namespace Ikeya.Entities
         {
             Position = startingPosition;
         }
-
+       
         public void Update(GameTime gameTime)
         {
             float deltaTime = (float)gameTime.ElapsedGameTime.TotalSeconds;
