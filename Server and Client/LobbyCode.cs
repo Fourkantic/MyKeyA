@@ -5,7 +5,7 @@ using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // Turns the host's IPv4 address + port into a short code like "K7QM2-XRA4B" and back.
     // The code is only scrambled, not encrypted: it's there so players don't have to read IPs to each other.

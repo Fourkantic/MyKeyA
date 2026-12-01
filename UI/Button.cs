@@ -5,7 +5,7 @@ using System;
 
 #nullable enable
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     internal class Button
     {

@@ -1,2 +1,2 @@
-﻿using var game = new Ikeya.Game1();
+﻿using var game = new MyKeyA.Game1();
 game.Run();

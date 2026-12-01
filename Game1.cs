@@ -1,8 +1,9 @@
-﻿using Ikeya.UI;
+﻿using MyKeyA.UI;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input;
 
-namespace Ikeya
+namespace MyKeyA
 {
     public class Game1 : Game
     {
@@ -15,23 +16,20 @@ namespace Ikeya
         private SpriteBatch _spriteBatch;
         private GameManager _gameManager;
         private MenuManager _menuManager;
+        private KeyboardState _previousKeys;
 
 #if DEBUG
         // Debug builds only: F1 in a singleplayer run
         private Editor.RoomEditor _roomEditor;
-#endif
 
         private bool IsEditorOpen
         {
             get
             {
-#if DEBUG
                 return _roomEditor != null && _roomEditor.IsOpen;
-#else
-                return false;
-#endif
             }
         }
+#endif
 
         public Game1()
         {
@@ -118,8 +116,14 @@ namespace Ikeya
             _gameManager.UpdateNetwork(gameTime);
             _menuManager.UpdateScaleMatrix();
 
+            KeyboardState keys = Keyboard.GetState();
+            bool escapePressed = IsActive && keys.IsKeyDown(Keys.Escape) && _previousKeys.IsKeyUp(Keys.Escape);
+            _previousKeys = keys;
+
             if (_menuManager.IsPlaying)
             {
+                // Esc closes the editor first; it only opens the pause menu when the editor wasn't open
+                bool editorWasOpen = IsEditorOpen;
 #if DEBUG
                 _roomEditor.UpdateToggle(IsActive);
                 if (_roomEditor.IsOpen)
@@ -127,10 +131,20 @@ namespace Ikeya
 #endif
                 // The player can't move while the editor is open
                 _gameManager.Update(gameTime, IsActive && !IsEditorOpen);
+
+                if (escapePressed && !editorWasOpen && !IsEditorOpen)
+                    _menuManager.OpenMenu(MenuManager.MenuState.Paused);
             }
             else
             {
-                _menuManager.Update(gameTime);
+                if (escapePressed && _menuManager.CurrentMenu == MenuManager.MenuState.Paused)
+                    _menuManager.Back(); // Esc again resumes
+                else
+                    _menuManager.Update(gameTime, IsActive);
+
+                // Multiplayer can't pause for everyone: keep the world (and our position updates) running
+                if (_menuManager.IsInRun && _gameManager.IsMultiplayerRun)
+                    _gameManager.Update(gameTime, acceptInput: false);
             }
 
             base.Update(gameTime);
@@ -138,7 +152,7 @@ namespace Ikeya
 
         protected override void Draw(GameTime gameTime)
         {
-            if (_menuManager.IsPlaying)
+            if (_menuManager.IsPlaying || _menuManager.ShowsWorldBehindMenu)
             {
                 // Shows around the room (small rooms, and bars when the screen isn't 16:9)
                 GraphicsDevice.Clear(new Color(30, 30, 35));
@@ -157,6 +171,10 @@ namespace Ikeya
                 if (IsEditorOpen)
                     _roomEditor.DrawUI(_spriteBatch);
 #endif
+
+                // Pause menu on top of the world
+                if (_menuManager.ShowsWorldBehindMenu)
+                    _menuManager.Draw(_spriteBatch);
             }
             else
             {

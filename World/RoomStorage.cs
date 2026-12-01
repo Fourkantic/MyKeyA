@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Text.Json;
 
-namespace Ikeya.World
+namespace MyKeyA.World
 {
     // Reads and writes rooms as Data/Rooms/<name>.json:
     //   { "Rows": [ "#####", "#.P.#", "#####" ] }
@@ -24,7 +24,7 @@ namespace Ikeya.World
         // Copy next to the game exe (rebuilt from the project on every build)
         public static string OutputDirectory => Path.Combine(AppContext.BaseDirectory, "Data", "Rooms");
 
-        // The project's own Data/Rooms folder, found by walking up to Ikeya.csproj.
+// The project's own Data/Rooms folder, found by walking up to MyKeyA.csproj.
         // Only exists when running from a build of the source code; null otherwise.
         public static string SourceDirectory
         {
@@ -38,7 +38,7 @@ namespace Ikeya.World
 
                 while (dir != null)
                 {
-                    if (File.Exists(Path.Combine(dir.FullName, "Ikeya.csproj")))
+if (File.Exists(Path.Combine(dir.FullName, "MyKeyA.csproj")))
                     {
                         _sourceDirectory = Path.Combine(dir.FullName, "Data", "Rooms");
                         break;

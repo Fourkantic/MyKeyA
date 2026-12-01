@@ -4,7 +4,7 @@ using System.Text;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 
-namespace Ikeya.World
+namespace MyKeyA.World
 {
     // A grid of tiles. Saved and loaded by RoomStorage.
     internal sealed class Room

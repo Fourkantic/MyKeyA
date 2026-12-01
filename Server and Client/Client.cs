@@ -3,7 +3,7 @@ using System.Collections.Generic;
 using LiteNetLib;
 using LiteNetLib.Utils;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // Every player (including the host) uses a Client to talk to the lobby Server.
     // The menu reacts to the events below.
@@ -17,7 +17,7 @@ namespace Ikeya
         private NetPeer _serverPeer;
 
         public event Action<LobbyState> LobbyUpdated;
-        public event Action<Difficulty> GameStarted;
+        public event Action<StartGameInfo> GameStarted;
         public event Action<string> Disconnected;
         public event Action<IReadOnlyList<PlayerPosition>> PositionsReceived;
 
@@ -115,16 +115,22 @@ namespace Ikeya
         }
 
         // Sent by GameManager while playing. Sequenced, so a late old position can't overwrite a newer one.
-        public void SendPosition(float x, float y)
+        public void SendPosition(ushort sequence, float x, float y, float velocityX, float velocityY)
         {
             if (_serverPeer == null)
                 return;
 
             _writer.Reset();
             _writer.Put((byte)MessageType.PlayerPosition);
+            _writer.Put(sequence);
             _writer.Put(x);
             _writer.Put(y);
+            _writer.Put(velocityX);
+            _writer.Put(velocityY);
             _serverPeer.Send(_writer, DeliveryMethod.Sequenced);
+
+            // Send now instead of waiting for LiteNetLib's next send cycle
+            _client.TriggerUpdate();
         }
 
         public void Update()
@@ -168,7 +174,15 @@ namespace Ikeya
                     break;
 
                 case MessageType.StartGame:
-                    GameStarted?.Invoke((Difficulty)reader.GetByte());
+                    var difficulty = (Difficulty)reader.GetByte();
+                    string roomName = reader.GetString();
+                    int rowCount = reader.GetUShort();
+
+                    var rows = new List<string>(rowCount);
+                    for (int i = 0; i < rowCount; i++)
+                        rows.Add(reader.GetString());
+
+                    GameStarted?.Invoke(new StartGameInfo(difficulty, roomName, rows));
                     break;
 
                 case MessageType.PlayerPositions:
@@ -176,7 +190,10 @@ namespace Ikeya
                     var positions = new List<PlayerPosition>(playerCount);
 
                     for (int i = 0; i < playerCount; i++)
-                        positions.Add(new PlayerPosition(reader.GetByte(), reader.GetFloat(), reader.GetFloat()));
+                        positions.Add(new PlayerPosition(
+                            reader.GetByte(), reader.GetUShort(),
+                            reader.GetFloat(), reader.GetFloat(),
+                            reader.GetFloat(), reader.GetFloat()));
 
                     PositionsReceived?.Invoke(positions);
                     break;

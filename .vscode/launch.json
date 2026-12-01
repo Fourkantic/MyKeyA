@@ -5,10 +5,10 @@
     "version": "0.2.0",
     "configurations": [
       {
-        "name": "C#: Ikeya Debug",
+        "name": "C#: MyKeyA Debug",
         "type": "dotnet",
         "request": "launch",
-        "projectPath": "${workspaceFolder}/Ikeya.csproj"
+        "projectPath": "${workspaceFolder}/MyKeyA.csproj"
       }
     ],
   }

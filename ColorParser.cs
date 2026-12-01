@@ -2,7 +2,7 @@ using System;
 using System.Globalization;
 using Microsoft.Xna.Framework;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // Reads colors written in data files: a name like "White" or a hex code like "#7D7B68"
     internal static class ColorParser

@@ -3,7 +3,7 @@ using LiteNetLib.Utils;
 using System;
 using System.Collections.Generic;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // Runs on the host's PC. Owns the lobby: who is in it, the difficulty and the start countdown.
     // The host also connects to this server with its own Client, so every player is handled the same way.
@@ -13,8 +13,9 @@ namespace Ikeya
         public const int MaxPlayers = 4;
         public const int MinPlayersToStart = 2;
         public const float CountdownSeconds = 3f;
-        public const string ConnectionKey = "MyKeyA-v2";
-        public const float PositionSendInterval = 0.05f; // 20 times per second
+        public const string ConnectionKey = "MyKeyA-v3";
+        public const float PositionSendInterval = 1f / 30f; // clients send up to 30 times per second
+        public const int MaxRoomRows = 200;
 
         private sealed class LobbyPlayer
         {
@@ -24,8 +25,11 @@ namespace Ikeya
 
             // Latest position reported by this player's client (in game only)
             public bool HasPosition;
+            public ushort Sequence;
             public float X;
             public float Y;
+            public float VelocityX;
+            public float VelocityY;
         }
 
         private readonly EventBasedNetListener _listener;
@@ -39,7 +43,10 @@ namespace Ikeya
         private float _countdown = -1f;
         private bool _gameStarted;
         private byte _nextPlayerId;
-        private float _positionSendTimer;
+        private bool _positionsChanged;
+
+        // Set by the host's GameManager: returns the room everyone should play in (null = each client loads its own)
+        public Func<(string Name, string[] Rows)?> StartRoomProvider { get; set; }
 
         public bool IsRunning => _server.IsRunning;
 
@@ -77,7 +84,7 @@ namespace Ikeya
             _countdown = -1f;
             _gameStarted = false;
             _nextPlayerId = 0;
-            _positionSendTimer = 0f;
+            _positionsChanged = false;
 
             if (!_server.Start(port))
                 throw new InvalidOperationException($"Could not start server on port {port}.");
@@ -98,7 +105,7 @@ namespace Ikeya
 
             _server.PollEvents();
             UpdateCountdown(deltaTime);
-            UpdatePositionBroadcast(deltaTime);
+            BroadcastPositionsIfChanged();
         }
 
         private void OnConnectionRequest(ConnectionRequest request)
@@ -138,6 +145,9 @@ namespace Ikeya
             if (_countdown >= 0f && _players.Count < MinPlayersToStart)
                 _countdown = -1f;
 
+            // Send a position update right away so everyone removes the player's cube
+            _positionsChanged = true;
+
             BroadcastLobbyState();
         }
 
@@ -154,12 +164,18 @@ namespace Ikeya
             if ((MessageType)typeByte == MessageType.PlayerPosition)
             {
                 if (_gameStarted &&
+                    reader.TryGetUShort(out ushort sequence) &&
                     reader.TryGetFloat(out float x) && reader.TryGetFloat(out float y) &&
-                    float.IsFinite(x) && float.IsFinite(y))
+                    reader.TryGetFloat(out float vx) && reader.TryGetFloat(out float vy) &&
+                    float.IsFinite(x) && float.IsFinite(y) && float.IsFinite(vx) && float.IsFinite(vy))
                 {
+                    sender.Sequence = sequence;
                     sender.X = x;
                     sender.Y = y;
+                    sender.VelocityX = vx;
+                    sender.VelocityY = vy;
                     sender.HasPosition = true;
+                    _positionsChanged = true;
                 }
                 return;
             }
@@ -215,7 +231,9 @@ namespace Ikeya
                 _writer.Reset();
                 _writer.Put((byte)MessageType.StartGame);
                 _writer.Put((byte)_difficulty);
+                WriteStartRoom(_writer);
                 SendToAll(_writer, DeliveryMethod.ReliableOrdered);
+                _server.TriggerUpdate();
             }
             else if ((int)MathF.Ceiling(_countdown) != secondsBefore)
             {
@@ -223,16 +241,31 @@ namespace Ikeya
             }
         }
 
-        private void UpdatePositionBroadcast(float deltaTime)
+        // Room name + rows. The rows can be large, ReliableOrdered splits them into several packets automatically.
+        private void WriteStartRoom(NetDataWriter writer)
         {
-            if (!_gameStarted)
+            (string Name, string[] Rows)? room = StartRoomProvider?.Invoke();
+
+            if (room == null || room.Value.Rows == null || room.Value.Rows.Length > MaxRoomRows)
+            {
+                writer.Put("");
+                writer.Put((ushort)0);
+                return;
+            }
+
+            writer.Put(room.Value.Name ?? "");
+            writer.Put((ushort)room.Value.Rows.Length);
+            foreach (string row in room.Value.Rows)
+                writer.Put(row);
+        }
+
+        // Forwards new positions the same frame they arrive instead of waiting for a timer
+        private void BroadcastPositionsIfChanged()
+        {
+            if (!_gameStarted || !_positionsChanged)
                 return;
 
-            _positionSendTimer += deltaTime;
-            if (_positionSendTimer < PositionSendInterval)
-                return;
-
-            _positionSendTimer = 0f;
+            _positionsChanged = false;
 
             int count = _players.FindAll(p => p.HasPosition).Count;
             if (count == 0)
@@ -248,12 +281,19 @@ namespace Ikeya
                     continue;
 
                 _writer.Put(player.Id);
+                _writer.Put(player.Sequence);
                 _writer.Put(player.X);
                 _writer.Put(player.Y);
+                _writer.Put(player.VelocityX);
+                _writer.Put(player.VelocityY);
             }
 
-            // Sequenced: may drop packets, but never delivers an older position after a newer one
+            // Sequenced: may drop packets, but never delivers an older message after a newer one.
+            // Every message has everyone's latest state, so a dropped one is fixed by the next.
             SendToAll(_writer, DeliveryMethod.Sequenced);
+
+            // Send now instead of waiting for LiteNetLib's next send cycle
+            _server.TriggerUpdate();
         }
 
         // Each player gets the same list, plus which entry is themselves

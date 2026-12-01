@@ -1,7 +1,7 @@
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     public class UIConfig
     {

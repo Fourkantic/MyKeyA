@@ -5,9 +5,9 @@ using System.Collections.Generic;
 using System.IO;
 using System.Reflection;
 using System.Text.Json;
-using MenuState = Ikeya.UI.MenuManager.MenuState;
+using MenuState = MyKeyA.UI.MenuManager.MenuState;
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     // This class handles the creation, positioning, and event mapping
     // of all user interface elements (buttons, text boxes) for the game.
@@ -28,7 +28,7 @@ namespace Ikeya.UI
         // --- UI element variables --- //
         // Assigned through reflection in InitButtons, based on the Id in Data/buttons.json
         // Ex: "PlayButton" -> "_playButton"
-#pragma warning disable CS0649
+
         // Main Menu
         internal Button _playButton;
         internal Button _settingsButton;
@@ -77,9 +77,13 @@ namespace Ikeya.UI
         internal Button _fullscreenButton;
         internal Button _settingsBackButton;
 
+        // Pause menu (Esc while playing)
+        internal Button _resumeButton;
+        internal Button _pauseSettingsButton;
+        internal Button _leaveGameButton;
+
         // Other buttons
         internal Button _backButton;
-#pragma warning restore CS0649
 
         public SetupUI(Game1 game, GameManager gameManager, MenuManager menuManager, GameSettings settings)
         {
@@ -310,6 +314,15 @@ namespace Ikeya.UI
             };
             _settingsBackButton.OnClick = () => _menuManager.Back();
 
+            // Pause menu
+            _resumeButton.OnClick = () => _menuManager.Back();
+            _pauseSettingsButton.OnClick = () => _menuManager.OpenMenu(MenuState.Settings);
+            _leaveGameButton.OnClick = () =>
+            {
+                _gameManager.EndRun(); // in multiplayer this leaves the lobby (and closes it if we're the host)
+                _menuManager.LeaveRun();
+            };
+
             // Shared
             _backButton.OnClick = () => _menuManager.Back();
         }
@@ -345,15 +358,28 @@ namespace Ikeya.UI
                     _menuManager.OpenMenu(MenuState.Lobby);
             };
 
-            client.GameStarted += difficulty => StartGame(difficulty);
+            client.GameStarted += info =>
+            {
+                _gameManager.StartRun(info.Difficulty, info.RoomName, info.Rows);
+                _menuManager.StartGame();
+            };
 
             client.Disconnected += reason =>
             {
                 MenuState menu = _menuManager.CurrentMenu;
 
-                // Gameplay isn't networked yet, so a disconnect mid-game doesn't change anything
-                if (menu == MenuState.Playing)
+                // Lost the host during a multiplayer game: back to the Multiplayer menu with the reason
+                if (_menuManager.IsInRun)
+                {
+                    if (!_gameManager.IsMultiplayerRun)
+                        return;
+
+                    _gameManager.EndRun();
+                    _menuManager.LeaveRun();
+                    _menuManager.OpenMenu(MenuState.Multiplayer);
+                    _menuManager.StatusMessage = reason;
                     return;
+                }
 
                 _gameManager.LeaveLobby();
 
@@ -398,6 +424,7 @@ namespace Ikeya.UI
             _menuButtons[MenuState.Gamemode] = new[] { _singlePlayerButton, _multiplayerButton, _backButton };
             _menuButtons[MenuState.Difficulty] = new[] { _normalButton, _hardButton, _backButton };
             _menuButtons[MenuState.ExitConfirm] = new[] { _exitYesButton, _exitNoButton };
+            _menuButtons[MenuState.Paused] = new[] { _resumeButton, _pauseSettingsButton, _leaveGameButton };
             _menuButtons[MenuState.Multiplayer] = new[] { _hostButton, _joinButton, _backButton };
             _menuButtons[MenuState.Join] = new[] { _pasteCodeButton, _joinLobbyButton, _joinBackButton };
             _menuButtons[MenuState.Lobby] = new[]

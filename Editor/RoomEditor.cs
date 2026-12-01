@@ -1,13 +1,13 @@
 #if DEBUG
 using System;
 using System.Collections.Generic;
-using Ikeya.UI;
-using Ikeya.World;
+using MyKeyA.UI;
+using MyKeyA.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 
-namespace Ikeya.Editor
+namespace MyKeyA.Editor
 {
     // In-game room editor, only compiled into Debug builds.
     // F1 during a singleplayer run opens it. Rooms are saved to Data/Rooms/<name>.json.
@@ -163,12 +163,13 @@ namespace Ikeya.Editor
                     _pendingConfirm = null;
             }
 
-            _nameBox.Update(gameTime);
-            foreach (Button button in _buttons)
-                button.Update();
-
+            // The mouse is read globally, so ignore it while another window has focus
             if (isActive)
             {
+                _nameBox.Update(gameTime);
+                foreach (Button button in _buttons)
+                    button.Update();
+
                 HandleKeyboard(keys, deltaTime);
                 HandleMouse(mouse);
             }

@@ -1,6 +1,6 @@
 using System.Collections.Generic;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // First byte of every network message
     internal enum MessageType : byte
@@ -8,7 +8,7 @@ namespace Ikeya
         // Server -> Client
         LobbyState,
         StartGame,
-        PlayerPositions,   // every player's latest position, sent several times per second
+        PlayerPositions,   // every player's latest position + velocity, sent whenever one changes
 
         // Client (host only) -> Server
         RequestStart,
@@ -16,11 +16,15 @@ namespace Ikeya
         SetDifficulty,
 
         // Client (any player) -> Server
-        PlayerPosition,    // this client's own cube position
+        PlayerPosition,    // this client's own cube position + velocity
     }
 
-    // One entry in a PlayerPositions message
-    internal readonly record struct PlayerPosition(int PlayerId, float X, float Y);
+    // One entry in a PlayerPositions message.
+    // Sequence goes up by one every time that player sends, so repeats of an old update can be ignored.
+    internal readonly record struct PlayerPosition(int PlayerId, ushort Sequence, float X, float Y, float VelocityX, float VelocityY);
+
+    // Sent once when the countdown ends. Rows is the host's room (empty = load the room file locally).
+    internal sealed record StartGameInfo(Difficulty Difficulty, string RoomName, IReadOnlyList<string> Rows);
 
     // What a client knows about the lobby it is in. Sent by the server whenever something changes.
     internal sealed class LobbyState

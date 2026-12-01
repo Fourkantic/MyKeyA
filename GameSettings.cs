@@ -5,7 +5,7 @@ using System.Text.Json.Serialization;
 using Microsoft.Xna.Framework.Audio;
 using Microsoft.Xna.Framework.Media;
 
-namespace Ikeya
+namespace MyKeyA
 {
     // Player options, saved to %AppData%/MyKeyA/settings.json
     internal sealed class GameSettings

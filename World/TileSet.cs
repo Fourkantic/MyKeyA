@@ -4,9 +4,9 @@ using System.IO;
 using System.Text.Json;
 using Microsoft.Xna.Framework;
 
-namespace Ikeya.World
+namespace MyKeyA.World
 {
-    // One kind of tile, defined in Data/tiles.json
+    // Kind of tile, defined in Data/tiles.json
     internal sealed class TileType
     {
         public char Symbol { get; init; }

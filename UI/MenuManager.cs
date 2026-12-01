@@ -5,7 +5,7 @@ using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     // Keeps track of which menu is open, handles navigating between menus
     // and updates/draws the active menu. UI elements are created by SetupUI.
@@ -44,6 +44,7 @@ namespace Ikeya.UI
             { MenuState.Join, ("Join Lobby", 280f) },
             { MenuState.Settings, ("Settings", 170f) },
             { MenuState.Lobby, ("Lobby", 140f) },
+            { MenuState.Paused, ("Paused", 280f) },
         };
 
         // Previously opened menus, so Back always returns to where the player came from
@@ -68,6 +69,13 @@ namespace Ikeya.UI
         public MenuState CurrentMenu { get; private set; } = MenuState.MainMenu;
 
         public bool IsPlaying => CurrentMenu == MenuState.Playing;
+
+        // True from the start of a run until the player leaves it, also while the pause menu
+        // (or Settings opened from it) is showing
+        public bool IsInRun { get; private set; }
+
+        // The pause menu is drawn on top of the game world
+        public bool ShowsWorldBehindMenu => CurrentMenu == MenuState.Paused;
 
         // Shown on the Multiplayer and Join screens (errors, "Joining lobby...")
         public string StatusMessage { get; set; } = "";
@@ -139,6 +147,14 @@ namespace Ikeya.UI
         {
             _history.Clear();
             CurrentMenu = MenuState.Playing;
+            IsInRun = true;
+        }
+
+        public void LeaveRun()
+        {
+            _history.Clear();
+            CurrentMenu = MenuState.MainMenu;
+            IsInRun = false;
         }
 
         public void NextNetwork()
@@ -149,12 +165,17 @@ namespace Ikeya.UI
 
         // --- Update --- //
 
-        public void Update(GameTime gameTime)
+        // isActive: whether the game window has focus. The mouse is read globally, so without this check
+        // clicks in another window on top of the game would press buttons underneath.
+        public void Update(GameTime gameTime, bool isActive)
         {
             UpdateScaleMatrix();
 
             MenuState menu = CurrentMenu;
             _setupUI.RefreshDynamicElements(menu);
+
+            if (!isActive)
+                return;
 
             foreach (TextBox textBox in _setupUI.GetTextBoxes(menu))
                 textBox.Update(gameTime);
@@ -197,6 +218,10 @@ namespace Ikeya.UI
         {
             spriteBatch.Begin(transformMatrix: _scaleMatrix);
 
+            // Pause menu: fade the game world behind it (oversized so it also covers the letterbox bars)
+            if (CurrentMenu == MenuState.Paused)
+                spriteBatch.Draw(_pixel, new Rectangle(-VirtualWidth, -VirtualHeight, VirtualWidth * 3, VirtualHeight * 3), Color.White * 0.7f);
+
             if (Titles.TryGetValue(CurrentMenu, out var title))
                 DrawCentered(spriteBatch, _titleFont, title.Text, title.CenterY, TextColor);
 
@@ -217,6 +242,11 @@ namespace Ikeya.UI
 
                 case MenuState.Lobby:
                     DrawLobby(spriteBatch);
+                    break;
+
+                case MenuState.Paused:
+                    if (_gameManager.IsMultiplayerRun)
+                        DrawCentered(spriteBatch, _menuFont, "The game keeps running for the other players", 700f, MutedTextColor);
                     break;
             }
 

@@ -1,7 +1,7 @@
 using System;
 using Microsoft.Xna.Framework;
 
-namespace Ikeya.World
+namespace MyKeyA.World
 {
     // Decides which part of the room is on screen. The view is the same 1920x1080 virtual screen the
     // menus use, so every player sees the same amount of the world regardless of monitor size.
@@ -9,10 +9,10 @@ namespace Ikeya.World
     {
         public static readonly Vector2 ViewSize = new Vector2(1920, 1080);
 
-        // Top-left corner of the view, in world pixels
+        // Top left corner of the view, in world pixels
         public Vector2 Position { get; set; }
 
-        // Pixel-snapped so tiles don't shimmer while moving
+        // Pixel snapped so tiles don't shimmer while moving
         private Vector2 SnappedPosition => new Vector2(MathF.Round(Position.X), MathF.Round(Position.Y));
 
         public Matrix Transform => Matrix.CreateTranslation(-SnappedPosition.X, -SnappedPosition.Y, 0f);
@@ -30,7 +30,7 @@ namespace Ikeya.World
                 ClampAxis(target.Y, roomSize.Y, ViewSize.Y));
         }
 
-        // Converts a point on the virtual screen (e.g. the mouse) to a world position
+        // Converts a point on the virtual screen (ex. the mouse) to a world position
         public Vector2 ScreenToWorld(Vector2 screenPoint) => screenPoint + SnappedPosition;
 
         private static float ClampAxis(float value, float roomSize, float viewSize)

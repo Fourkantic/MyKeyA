@@ -2,7 +2,7 @@ using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     // MonoGame has no clipboard API. DesktopGL already ships SDL2, which has one, so we call it directly.
     internal static class Clipboard

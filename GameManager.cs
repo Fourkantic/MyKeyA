@@ -1,12 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
-using Ikeya.Entities;
-using Ikeya.World;
+using MyKeyA.Entities;
+using MyKeyA.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
 
-namespace Ikeya
+namespace MyKeyA
 {
     internal sealed class GameManager : IDisposable
     {
@@ -36,7 +36,15 @@ namespace Ikeya
 
         private bool _isMultiplayerRun;
         private int _localPlayerId = -1;
+
+        // Position sending: at most 30 times per second, only when something changed
+        // (plus a slow keep-alive so a lost "I stopped" message gets corrected)
+        private const float KeepAliveSeconds = 0.25f;
         private float _positionSendTimer;
+        private float _timeSinceLastSend;
+        private ushort _positionSequence;
+        private Vector2 _lastSentPosition;
+        private Vector2 _lastSentVelocity;
 
         private Texture2D _pixel;
 
@@ -72,14 +80,16 @@ namespace Ikeya
             TileSet = TileSet.Load();
         }
 
-        // Called from the menu when a new run begins (singleplayer, or when the lobby countdown ends)
-        public void StartRun(Difficulty difficulty)
+        // Called from the menu when a new run begins (singleplayer, or when the lobby countdown ends).
+        // roomRows is the room the host sent; null or empty = load Data/Rooms/start.json locally.
+        public void StartRun(Difficulty difficulty, string roomName = null, IReadOnlyList<string> roomRows = null)
         {
             Difficulty = difficulty;
 
             _remotePlayers.Clear();
             _runPlayerIds.Clear();
             _positionSendTimer = 0f;
+            _timeSinceLastSend = 0f;
 
             LobbyState lobby = _client.Lobby;
             _isMultiplayerRun = lobby != null && _client.IsConnected;
@@ -96,7 +106,9 @@ namespace Ikeya
                 _localPlayerId = -1;
             }
 
-            CurrentRoom = RoomStorage.Load(StartRoomName, TileSet) ?? CreateFallbackRoom();
+            CurrentRoom = CreateRoomFromHost(roomName, roomRows)
+                ?? RoomStorage.Load(StartRoomName, TileSet)
+                ?? CreateFallbackRoom();
 
             _localPlayer = new Player(CurrentRoom.GetSpawnPosition(slot, Player.Size), GetSlotColor(slot));
             CameraFollowsPlayer = true;
@@ -104,7 +116,18 @@ namespace Ikeya
 
             // Tell the others where we are right away instead of waiting for the first send interval
             if (_isMultiplayerRun)
-                _client.SendPosition(_localPlayer.Position.X, _localPlayer.Position.Y);
+                SendLocalPosition();
+        }
+
+        // Leaving a run from the pause menu (or because the host left)
+        public void EndRun()
+        {
+            LeaveLobby();
+            _isMultiplayerRun = false;
+            _localPlayerId = -1;
+            _runPlayerIds.Clear();
+            CurrentRoom = null;
+            _localPlayer = null;
         }
 
         // --- Multiplayer lobby --- //
@@ -123,6 +146,13 @@ namespace Ikeya
                 error = $"Couldn't host: port {Server.DefaultPort} is already in use.";
                 return false;
             }
+
+            // Everyone plays in the host's copy of the start room, so edited rooms don't need copying around
+            _server.StartRoomProvider = () =>
+            {
+                Room room = RoomStorage.Load(StartRoomName, TileSet);
+                return room == null ? null : (room.Name, room.ToRows());
+            };
 
             _client.Connect("127.0.0.1", Server.DefaultPort, playerName);
             error = null;
@@ -160,22 +190,45 @@ namespace Ikeya
 
             if (acceptInput)
                 _localPlayer.Update(gameTime, CurrentRoom);
+            else
+                _localPlayer.Stop();
 
             foreach (RemotePlayer remote in _remotePlayers.Values)
                 remote.Update(gameTime);
 
             if (_isMultiplayerRun && _client.IsConnected)
-            {
-                _positionSendTimer += (float)gameTime.ElapsedGameTime.TotalSeconds;
-
-                if (_positionSendTimer >= Server.PositionSendInterval)
-                {
-                    _positionSendTimer = 0f;
-                    _client.SendPosition(_localPlayer.Position.X, _localPlayer.Position.Y);
-                }
-            }
+                UpdatePositionSending((float)gameTime.ElapsedGameTime.TotalSeconds);
 
             UpdateCamera();
+        }
+
+        // Sends at most 30 times per second, and only when the position or velocity changed.
+        // The keep-alive re-sends now and then in case the last message was lost.
+        private void UpdatePositionSending(float deltaTime)
+        {
+            _positionSendTimer += deltaTime;
+            _timeSinceLastSend += deltaTime;
+
+            if (_positionSendTimer < Server.PositionSendInterval)
+                return;
+
+            bool changed = _localPlayer.Position != _lastSentPosition || _localPlayer.Velocity != _lastSentVelocity;
+            if (changed || _timeSinceLastSend >= KeepAliveSeconds)
+                SendLocalPosition();
+        }
+
+        private void SendLocalPosition()
+        {
+            _positionSendTimer = 0f;
+            _timeSinceLastSend = 0f;
+            _positionSequence++;
+            _lastSentPosition = _localPlayer.Position;
+            _lastSentVelocity = _localPlayer.Velocity;
+
+            _client.SendPosition(
+                _positionSequence,
+                _localPlayer.Position.X, _localPlayer.Position.Y,
+                _localPlayer.Velocity.X, _localPlayer.Velocity.Y);
         }
 
         // Camera transform combined with the screen scaling, for drawing the world
@@ -209,13 +262,15 @@ namespace Ikeya
                     continue;
 
                 seen.Add(position.PlayerId);
-                Vector2 target = new Vector2(position.X, position.Y);
+                var reported = new Vector2(position.X, position.Y);
+                var velocity = new Vector2(position.VelocityX, position.VelocityY);
 
                 if (_remotePlayers.TryGetValue(position.PlayerId, out RemotePlayer remote))
-                    remote.SetTargetPosition(target);
+                    remote.ApplyUpdate(position.Sequence, reported, velocity);
                 else
                     _remotePlayers[position.PlayerId] = new RemotePlayer(
-                        position.PlayerId, target, GetSlotColor(_runPlayerIds.IndexOf(position.PlayerId)));
+                        position.PlayerId, position.Sequence, reported, velocity,
+                        GetSlotColor(_runPlayerIds.IndexOf(position.PlayerId)));
             }
 
             // Players missing from the update have left the game
@@ -252,6 +307,22 @@ namespace Ikeya
         {
             if (CameraFollowsPlayer && _localPlayer != null && CurrentRoom != null)
                 Camera.CenterOn(_localPlayer.Position + new Vector2(Player.Size / 2f), CurrentRoom.PixelSize);
+        }
+
+        // Builds the room the host sent. Returns null if there isn't one or it looks broken.
+        private Room CreateRoomFromHost(string name, IReadOnlyList<string> rows)
+        {
+            if (rows == null || rows.Count == 0 || rows.Count > Room.MaxSize)
+                return null;
+
+            foreach (string row in rows)
+            {
+                if (row == null || row.Length > Room.MaxSize)
+                    return null;
+            }
+
+            string roomName = RoomStorage.IsValidName(name) ? name : StartRoomName;
+            return Room.FromRows(roomName, rows, TileSet);
         }
 
         // Used when Data/Rooms/start.json is missing, so the game still runs

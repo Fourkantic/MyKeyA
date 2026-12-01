@@ -5,7 +5,7 @@ using Microsoft.Xna.Framework.Input;
 
 #nullable enable
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     // A single-line text field. Click to focus, type, Backspace to delete, Enter to submit, Ctrl+V to paste.
     // Typed characters arrive through HandleTextInput (from Game.Window.TextInput).

@@ -1,10 +1,10 @@
 ﻿using System;
-using Ikeya.World;
+using MyKeyA.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 
-namespace Ikeya.Entities
+namespace MyKeyA.Entities
 {
     // The cube controlled by this PC's keyboard
     internal class Player
@@ -12,6 +12,10 @@ namespace Ikeya.Entities
         public const int Size = 32;
 
         public Vector2 Position { get; private set; }
+
+        // How far the cube actually moved per second last frame (zero when blocked by a wall).
+        // Sent to the other players so they can predict where it's going.
+        public Vector2 Velocity { get; private set; }
 
         public Color Color { get; }
 
@@ -27,6 +31,13 @@ namespace Ikeya.Entities
         public void SetPosition(Vector2 position)
         {
             Position = position;
+            Velocity = Vector2.Zero;
+        }
+
+        // Called instead of Update when the player can't move (window unfocused, editor or pause menu open)
+        public void Stop()
+        {
+            Velocity = Vector2.Zero;
         }
 
         public void Update(GameTime gameTime, Room room)
@@ -60,11 +71,17 @@ namespace Ikeya.Entities
                 movement.X += 1;
             }
 
-            if (movement == Vector2.Zero)
+            if (movement == Vector2.Zero || deltaTime <= 0f)
+            {
+                Velocity = Vector2.Zero;
                 return;
+            }
 
             movement.Normalize();
+
+            Vector2 before = Position;
             Move(movement * Speed * deltaTime, room);
+            Velocity = (Position - before) / deltaTime;
         }
 
         // Moves one axis at a time so the cube slides along walls instead of sticking to them.
