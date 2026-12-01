@@ -16,6 +16,23 @@ namespace Ikeya
         private GameManager _gameManager;
         private MenuManager _menuManager;
 
+#if DEBUG
+        // Debug builds only: F1 in a singleplayer run
+        private Editor.RoomEditor _roomEditor;
+#endif
+
+        private bool IsEditorOpen
+        {
+            get
+            {
+#if DEBUG
+                return _roomEditor != null && _roomEditor.IsOpen;
+#else
+                return false;
+#endif
+            }
+        }
+
         public Game1()
         {
             _graphics = new GraphicsDeviceManager(this);
@@ -68,10 +85,7 @@ namespace Ikeya
 
         protected override void Initialize()
         {
-            _gameManager = new GameManager(
-                new Vector2(
-                    _graphics.PreferredBackBufferWidth / 2f,
-                    _graphics.PreferredBackBufferHeight / 2f));
+            _gameManager = new GameManager();
 
             _settings.ApplyAudio();
 
@@ -79,6 +93,10 @@ namespace Ikeya
             {
                 if (!_menuManager.IsPlaying)
                     _menuManager.HandleTextInput(e);
+#if DEBUG
+                else if (IsEditorOpen)
+                    _roomEditor.HandleTextInput(e);
+#endif
             };
 
             base.Initialize();
@@ -89,16 +107,31 @@ namespace Ikeya
             _spriteBatch = new SpriteBatch(GraphicsDevice);
             _gameManager.LoadContent(GraphicsDevice, Content);
             _menuManager.LoadContent(GraphicsDevice, Content, this, _gameManager, _settings);
+
+#if DEBUG
+            _roomEditor = new Editor.RoomEditor(_gameManager, Content.Load<SpriteFont>("Fonts/MenuFont"), GraphicsDevice);
+#endif
         }
 
         protected override void Update(GameTime gameTime)
         {
             _gameManager.UpdateNetwork(gameTime);
+            _menuManager.UpdateScaleMatrix();
 
             if (_menuManager.IsPlaying)
-                _gameManager.Update(gameTime);
+            {
+#if DEBUG
+                _roomEditor.UpdateToggle(IsActive);
+                if (_roomEditor.IsOpen)
+                    _roomEditor.Update(gameTime, _menuManager.ScaleMatrix, IsActive);
+#endif
+                // The player can't move while the editor is open
+                _gameManager.Update(gameTime, IsActive && !IsEditorOpen);
+            }
             else
+            {
                 _menuManager.Update(gameTime);
+            }
 
             base.Update(gameTime);
         }
@@ -107,11 +140,23 @@ namespace Ikeya
         {
             if (_menuManager.IsPlaying)
             {
-                GraphicsDevice.Clear(Color.CornflowerBlue);
+                // Shows around the room (small rooms, and bars when the screen isn't 16:9)
+                GraphicsDevice.Clear(new Color(30, 30, 35));
 
-                _spriteBatch.Begin();
-                _gameManager.Draw(_spriteBatch);
+                _spriteBatch.Begin(
+                    samplerState: SamplerState.PointClamp,
+                    transformMatrix: _gameManager.GetWorldTransform(_menuManager.ScaleMatrix));
+                _gameManager.Draw(_spriteBatch, showSpawns: IsEditorOpen);
+#if DEBUG
+                if (IsEditorOpen)
+                    _roomEditor.DrawWorldOverlay(_spriteBatch);
+#endif
                 _spriteBatch.End();
+
+#if DEBUG
+                if (IsEditorOpen)
+                    _roomEditor.DrawUI(_spriteBatch);
+#endif
             }
             else
             {
@@ -128,6 +173,9 @@ namespace Ikeya
             {
                 _gameManager?.Dispose();
                 _menuManager?.Dispose();
+#if DEBUG
+                _roomEditor?.Dispose();
+#endif
             }
 
             base.Dispose(disposing);

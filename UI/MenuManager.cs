@@ -169,8 +169,11 @@ namespace Ikeya.UI
                 textBox.HandleTextInput(e);
         }
 
-        // Recalculates the menu scale when the window size changes (e.g. toggling fullscreen)
-        private void UpdateScaleMatrix()
+        // Scales the 1920x1080 virtual screen to the window. Also used to draw the game world.
+        public Matrix ScaleMatrix => _scaleMatrix;
+
+        // Recalculates the scale when the window size changes (e.g. toggling fullscreen)
+        public void UpdateScaleMatrix()
         {
             Viewport viewport = _graphicsDevice.Viewport;
             Point size = new Point(viewport.Width, viewport.Height);

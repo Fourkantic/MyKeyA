@@ -13,12 +13,19 @@ namespace Ikeya
         public const int MaxPlayers = 4;
         public const int MinPlayersToStart = 2;
         public const float CountdownSeconds = 3f;
-        public const string ConnectionKey = "MyKeyA-v1";
+        public const string ConnectionKey = "MyKeyA-v2";
+        public const float PositionSendInterval = 0.05f; // 20 times per second
 
         private sealed class LobbyPlayer
         {
             public NetPeer Peer;
+            public byte Id;
             public string Name;
+
+            // Latest position reported by this player's client (in game only)
+            public bool HasPosition;
+            public float X;
+            public float Y;
         }
 
         private readonly EventBasedNetListener _listener;
@@ -31,6 +38,8 @@ namespace Ikeya
         private Difficulty _difficulty;
         private float _countdown = -1f;
         private bool _gameStarted;
+        private byte _nextPlayerId;
+        private float _positionSendTimer;
 
         public bool IsRunning => _server.IsRunning;
 
@@ -67,6 +76,8 @@ namespace Ikeya
             _difficulty = Difficulty.Normal;
             _countdown = -1f;
             _gameStarted = false;
+            _nextPlayerId = 0;
+            _positionSendTimer = 0f;
 
             if (!_server.Start(port))
                 throw new InvalidOperationException($"Could not start server on port {port}.");
@@ -87,6 +98,7 @@ namespace Ikeya
 
             _server.PollEvents();
             UpdateCountdown(deltaTime);
+            UpdatePositionBroadcast(deltaTime);
         }
 
         private void OnConnectionRequest(ConnectionRequest request)
@@ -114,6 +126,7 @@ namespace Ikeya
             _players.Add(new LobbyPlayer
             {
                 Peer = peer,
+                Id = _nextPlayerId++,
                 Name = CleanName(name, _players.Count + 1),
             });
         }
@@ -133,8 +146,26 @@ namespace Ikeya
             if (!reader.TryGetByte(out byte typeByte))
                 return;
 
-            // Everything clients can currently send is a host-only lobby action
-            bool isHost = _players.Count > 0 && _players[0].Peer == peer;
+            LobbyPlayer sender = _players.Find(p => p.Peer == peer);
+            if (sender == null)
+                return;
+
+            // Each client is in charge of its own cube, the server just remembers and forwards it
+            if ((MessageType)typeByte == MessageType.PlayerPosition)
+            {
+                if (_gameStarted &&
+                    reader.TryGetFloat(out float x) && reader.TryGetFloat(out float y) &&
+                    float.IsFinite(x) && float.IsFinite(y))
+                {
+                    sender.X = x;
+                    sender.Y = y;
+                    sender.HasPosition = true;
+                }
+                return;
+            }
+
+            // The remaining messages are host-only lobby actions
+            bool isHost = _players[0] == sender;
             if (!isHost || _gameStarted)
                 return;
 
@@ -184,12 +215,45 @@ namespace Ikeya
                 _writer.Reset();
                 _writer.Put((byte)MessageType.StartGame);
                 _writer.Put((byte)_difficulty);
-                SendToAll(_writer);
+                SendToAll(_writer, DeliveryMethod.ReliableOrdered);
             }
             else if ((int)MathF.Ceiling(_countdown) != secondsBefore)
             {
                 BroadcastLobbyState();
             }
+        }
+
+        private void UpdatePositionBroadcast(float deltaTime)
+        {
+            if (!_gameStarted)
+                return;
+
+            _positionSendTimer += deltaTime;
+            if (_positionSendTimer < PositionSendInterval)
+                return;
+
+            _positionSendTimer = 0f;
+
+            int count = _players.FindAll(p => p.HasPosition).Count;
+            if (count == 0)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.PlayerPositions);
+            _writer.Put((byte)count);
+
+            foreach (LobbyPlayer player in _players)
+            {
+                if (!player.HasPosition)
+                    continue;
+
+                _writer.Put(player.Id);
+                _writer.Put(player.X);
+                _writer.Put(player.Y);
+            }
+
+            // Sequenced: may drop packets, but never delivers an older position after a newer one
+            SendToAll(_writer, DeliveryMethod.Sequenced);
         }
 
         // Each player gets the same list, plus which entry is themselves
@@ -203,7 +267,10 @@ namespace Ikeya
                 _writer.Put((byte)_players.Count);
 
                 foreach (LobbyPlayer player in _players)
+                {
+                    _writer.Put(player.Id);
                     _writer.Put(player.Name);
+                }
 
                 _writer.Put((byte)_difficulty);
                 _writer.Put(_countdown);
@@ -212,10 +279,10 @@ namespace Ikeya
             }
         }
 
-        private void SendToAll(NetDataWriter writer)
+        private void SendToAll(NetDataWriter writer, DeliveryMethod deliveryMethod)
         {
             foreach (LobbyPlayer player in _players)
-                player.Peer.Send(writer, DeliveryMethod.ReliableOrdered);
+                player.Peer.Send(writer, deliveryMethod);
         }
 
         private static string CleanName(string name, int playerNumber)

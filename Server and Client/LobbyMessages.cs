@@ -8,20 +8,32 @@ namespace Ikeya
         // Server -> Client
         LobbyState,
         StartGame,
+        PlayerPositions,   // every player's latest position, sent several times per second
 
         // Client (host only) -> Server
         RequestStart,
         CancelStart,
         SetDifficulty,
+
+        // Client (any player) -> Server
+        PlayerPosition,    // this client's own cube position
     }
+
+    // One entry in a PlayerPositions message
+    internal readonly record struct PlayerPosition(int PlayerId, float X, float Y);
 
     // What a client knows about the lobby it is in. Sent by the server whenever something changes.
     internal sealed class LobbyState
     {
         public List<string> PlayerNames { get; } = new();
 
+        // Stable id per player (same order as PlayerNames). Unlike the index it doesn't change when someone leaves.
+        public List<int> PlayerIds { get; } = new();
+
         // Index into PlayerNames for this client. Index 0 is always the host.
         public int LocalPlayerIndex { get; set; }
+
+        public int LocalPlayerId => PlayerIds[LocalPlayerIndex];
 
         public Difficulty Difficulty { get; set; }
 

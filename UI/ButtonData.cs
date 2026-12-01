@@ -1,6 +1,4 @@
-using System;
 using System.Collections.Generic;
-using System.Globalization;
 using Microsoft.Xna.Framework;
 
 namespace Ikeya.UI
@@ -28,25 +26,7 @@ namespace Ikeya.UI
         // Converts a color name ("White") or hex code ("#7D7B68") to a MonoGame Color
         public Color GetColor(string colorName, Color defaultColor)
         {
-            if (string.IsNullOrEmpty(colorName)) return defaultColor;
-
-            if (colorName.StartsWith('#') && colorName.Length == 7 &&
-                uint.TryParse(colorName.AsSpan(1), NumberStyles.HexNumber, null, out uint rgb))
-            {
-                return new Color((int)((rgb >> 16) & 0xFF), (int)((rgb >> 8) & 0xFF), (int)(rgb & 0xFF));
-            }
-
-            var property = typeof(Color).GetProperty(colorName);
-
-            if (property != null &&
-                property.PropertyType == typeof(Color) &&
-                property.GetMethod.IsStatic)
-            {
-                return (Color)property.GetValue(null, null);
-            }
-
-            // If color name is invalid, return the default color
-            return defaultColor;
+            return ColorParser.Parse(colorName, defaultColor);
         }
     }
 

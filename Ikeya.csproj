@@ -23,7 +23,7 @@
     </EmbeddedResource>
   </ItemGroup>
   <ItemGroup>
-    <None Update="Data\buttons.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Update="Data\**\*.json" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="LiteNetLib" Version="2.1.4" />

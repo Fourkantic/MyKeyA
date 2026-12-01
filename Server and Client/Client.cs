@@ -1,4 +1,5 @@
 ﻿using System;
+using System.Collections.Generic;
 using LiteNetLib;
 using LiteNetLib.Utils;
 
@@ -18,6 +19,7 @@ namespace Ikeya
         public event Action<LobbyState> LobbyUpdated;
         public event Action<Difficulty> GameStarted;
         public event Action<string> Disconnected;
+        public event Action<IReadOnlyList<PlayerPosition>> PositionsReceived;
 
         // Null until the server has sent the first lobby update
         public LobbyState Lobby { get; private set; }
@@ -112,6 +114,19 @@ namespace Ikeya
             _serverPeer.Send(_writer, DeliveryMethod.ReliableOrdered);
         }
 
+        // Sent by GameManager while playing. Sequenced, so a late old position can't overwrite a newer one.
+        public void SendPosition(float x, float y)
+        {
+            if (_serverPeer == null)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.PlayerPosition);
+            _writer.Put(x);
+            _writer.Put(y);
+            _serverPeer.Send(_writer, DeliveryMethod.Sequenced);
+        }
+
         public void Update()
         {
             if (_client.IsRunning)
@@ -140,7 +155,10 @@ namespace Ikeya
 
                     int count = reader.GetByte();
                     for (int i = 0; i < count; i++)
+                    {
+                        state.PlayerIds.Add(reader.GetByte());
                         state.PlayerNames.Add(reader.GetString());
+                    }
 
                     state.Difficulty = (Difficulty)reader.GetByte();
                     state.Countdown = reader.GetFloat();
@@ -151,6 +169,16 @@ namespace Ikeya
 
                 case MessageType.StartGame:
                     GameStarted?.Invoke((Difficulty)reader.GetByte());
+                    break;
+
+                case MessageType.PlayerPositions:
+                    int playerCount = reader.GetByte();
+                    var positions = new List<PlayerPosition>(playerCount);
+
+                    for (int i = 0; i < playerCount; i++)
+                        positions.Add(new PlayerPosition(reader.GetByte(), reader.GetFloat(), reader.GetFloat()));
+
+                    PositionsReceived?.Invoke(positions);
                     break;
             }
         }
