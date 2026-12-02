@@ -38,7 +38,19 @@ namespace MyKeyA
 
             // Borderless "windowed fullscreen" instead of changing the monitor's resolution
             _graphics.HardwareModeSwitch = false;
-            ConfigureDisplayMode();
+            if (_settings.Fullscreen)
+            {
+                DisplayMode display = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
+                _graphics.PreferredBackBufferWidth = display.Width;
+                _graphics.PreferredBackBufferHeight = display.Height;
+            }
+            else
+            {
+                _graphics.PreferredBackBufferWidth = WindowedWidth;
+                _graphics.PreferredBackBufferHeight = WindowedHeight;
+            }
+
+            _graphics.IsFullScreen = _settings.Fullscreen;
 
             Window.Title = "MyKeyA";
             Content.RootDirectory = "Content";
@@ -48,15 +60,6 @@ namespace MyKeyA
 
         // Applies the fullscreen setting while the game is running
         internal void ApplyDisplayMode()
-        {
-            ConfigureDisplayMode();
-            _graphics.ApplyChanges();
-
-            if (!_settings.Fullscreen)
-                CenterWindow();
-        }
-
-        private void ConfigureDisplayMode()
         {
             if (_settings.Fullscreen)
             {
@@ -71,14 +74,7 @@ namespace MyKeyA
             }
 
             _graphics.IsFullScreen = _settings.Fullscreen;
-        }
-
-        private void CenterWindow()
-        {
-            DisplayMode display = GraphicsAdapter.DefaultAdapter.CurrentDisplayMode;
-            Window.Position = new Point(
-                System.Math.Max(0, (display.Width - WindowedWidth) / 2),
-                System.Math.Max(0, (display.Height - WindowedHeight) / 2));
+            _graphics.ApplyChanges();
         }
 
         protected override void Initialize()
