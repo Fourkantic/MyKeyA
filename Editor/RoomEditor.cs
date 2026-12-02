@@ -11,6 +11,7 @@ namespace MyKeyA.Editor
 {
     // In-game room editor, only compiled into Debug builds.
     // F1 during a singleplayer run opens it. Rooms are saved to Data/Rooms/<name>.json.
+    // Tab switches between painting tiles and painting combat zones (an invisible layer).
     internal sealed class RoomEditor : IDisposable
     {
         private const int PanelX = 1560;
@@ -18,6 +19,7 @@ namespace MyKeyA.Editor
         private const int Margin = 20;
         private const int PaletteTop = 470;
         private const int PaletteRowHeight = 46;
+        private const int ZoneRowHeight = 30;
         private const float PanSpeed = 900f;
         private const int MaxUndo = 50;
         private const float ConfirmSeconds = 3f;
@@ -28,19 +30,33 @@ namespace MyKeyA.Editor
         private static readonly Color ButtonColor = new Color(125, 123, 104);
         private static readonly Color ButtonHover = new Color(94, 92, 77);
 
+        // One color per combat zone number (index 0 = zone 1)
+        private static readonly Color[] ZoneColors =
+        {
+            new Color(230, 80, 80), new Color(80, 150, 240), new Color(90, 200, 100),
+            new Color(240, 200, 60), new Color(190, 90, 220), new Color(60, 210, 210),
+            new Color(250, 140, 50), new Color(240, 110, 170), new Color(160, 160, 160),
+        };
+
         private readonly GameManager _gameManager;
         private readonly SpriteFont _font;
         private readonly Texture2D _pixel;
 
         private readonly TextBox _nameBox;
         private readonly List<Button> _buttons = new();
-        private readonly Stack<TileType[,]> _undo = new();
+        private readonly Stack<(TileType[,] Tiles, byte[,] Zones)> _undo = new();
+        private readonly Button _wavesDownButton;
+        private readonly Button _wavesUpButton;
 
         private KeyboardState _previousKeys;
         private MouseState _previousMouse;
         private Matrix _scaleMatrix = Matrix.Identity;
 
         private int _selectedTile = 1; // start on the first non-default tile (usually Wall)
+
+        // Zones mode: paint the combat zone layer instead of tiles
+        private bool _zoneMode;
+        private int _selectedZone = 1;
         private Point? _hoverTile;
         private bool _mouseOverPanel;
 
@@ -91,6 +107,13 @@ namespace MyKeyA.Editor
 
             AddButton(new Rectangle(x1, 390, half, 50), "Walls", AddBorderWalls);
             AddButton(new Rectangle(x2, 390, half, 50), "Undo", Undo);
+
+            // Zones mode only: waves for the selected zone
+            int wavesY = PaletteTop + Room.MaxZones * ZoneRowHeight + 10;
+            int small = 60;
+            _wavesDownButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small * 2 - 10, wavesY, small, 44), "-", () => ChangeWaves(-1));
+            _wavesUpButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small, wavesY, small, 44), "+", () => ChangeWaves(1));
+            UpdateModeButtons();
         }
 
         private Room Room => _gameManager.CurrentRoom;
@@ -125,6 +148,9 @@ namespace MyKeyA.Editor
 
             IsOpen = true;
             _gameManager.CameraFollowsPlayer = false;
+
+            // End any fight so the furniture barriers don't get in the way of editing
+            _gameManager.ResetEncounters();
             _nameBox.SetText(Room.Name ?? "");
             _previousMouse = Mouse.GetState();
             SetStatus("Editing '" + Room.Name + "'");
@@ -138,6 +164,9 @@ namespace MyKeyA.Editor
             _nameBox.IsFocused = false;
             _gameManager.CameraFollowsPlayer = true;
             _gameManager.EnsurePlayerIsFree();
+
+            // Zones may have changed: every zone can be fought again
+            _gameManager.ResetEncounters();
         }
 
         // --- Update --- //
@@ -197,10 +226,24 @@ namespace MyKeyA.Editor
                 return;
             }
 
-            // Number keys pick a tile from the palette
-            for (int i = 0; i < 9 && i < Tiles.Tiles.Count; i++)
+            if (Pressed(keys, Keys.Tab))
             {
-                if (Pressed(keys, Keys.D1 + i) || Pressed(keys, Keys.NumPad1 + i))
+                _zoneMode = !_zoneMode;
+                _painting = false;
+                _rectStart = null;
+                UpdateModeButtons();
+                SetStatus(_zoneMode ? "Zones mode: paint combat zones" : "Tiles mode");
+            }
+
+            // Number keys pick a tile from the palette (or a zone in Zones mode)
+            for (int i = 0; i < 9; i++)
+            {
+                if (!Pressed(keys, Keys.D1 + i) && !Pressed(keys, Keys.NumPad1 + i))
+                    continue;
+
+                if (_zoneMode && i < Room.MaxZones)
+                    _selectedZone = i + 1;
+                else if (!_zoneMode && i < Tiles.Tiles.Count)
                     _selectedTile = i;
             }
 
@@ -234,11 +277,20 @@ namespace MyKeyA.Editor
             if (_mouseOverPanel)
             {
                 // Clicking a palette entry selects it
-                if (JustPressed(mouse.LeftButton, _previousMouse.LeftButton))
+                if (JustPressed(mouse.LeftButton, _previousMouse.LeftButton) && screen.Y >= PaletteTop)
                 {
-                    int index = (int)((screen.Y - PaletteTop) / PaletteRowHeight);
-                    if (screen.Y >= PaletteTop && index >= 0 && index < Tiles.Tiles.Count)
-                        _selectedTile = index;
+                    if (_zoneMode)
+                    {
+                        int index = (int)((screen.Y - PaletteTop) / ZoneRowHeight);
+                        if (index >= 0 && index < Room.MaxZones)
+                            _selectedZone = index + 1;
+                    }
+                    else
+                    {
+                        int index = (int)((screen.Y - PaletteTop) / PaletteRowHeight);
+                        if (index >= 0 && index < Tiles.Tiles.Count)
+                            _selectedTile = index;
+                    }
                 }
             }
             else
@@ -290,7 +342,7 @@ namespace MyKeyA.Editor
                 if (held == ButtonState.Released)
                 {
                     PushUndo();
-                    FillRect(_rectStart.Value, tile, _rectErases ? Tiles.Default : SelectedTile);
+                    FillRect(_rectStart.Value, tile, _rectErases);
                     _rectStart = null;
                 }
             }
@@ -300,11 +352,35 @@ namespace MyKeyA.Editor
 
         private TileType SelectedTile => Tiles.Tiles[Math.Clamp(_selectedTile, 0, Tiles.Tiles.Count - 1)];
 
+        // Paints one cell with the selected tile or zone (erasing = default tile / no zone)
+        private void PaintCell(int x, int y, bool erase)
+        {
+            if (!Room.InBounds(x, y))
+                return;
+
+            if (_zoneMode)
+            {
+                int zone = erase ? 0 : _selectedZone;
+                if (Room.GetZone(x, y) != zone)
+                {
+                    Room.SetZone(x, y, zone);
+                    _dirty = true;
+                }
+            }
+            else
+            {
+                TileType tile = erase ? Tiles.Default : SelectedTile;
+                if (Room.GetTile(x, y) != tile)
+                {
+                    Room.SetTile(x, y, tile);
+                    _dirty = true;
+                }
+            }
+        }
+
         // Paints every tile on the line between two tiles, so fast mouse moves don't leave gaps
         private void Paint(Point from, Point to)
         {
-            TileType tile = _paintErases ? Tiles.Default : SelectedTile;
-
             int dx = Math.Abs(to.X - from.X), dy = -Math.Abs(to.Y - from.Y);
             int sx = from.X < to.X ? 1 : -1, sy = from.Y < to.Y ? 1 : -1;
             int error = dx + dy;
@@ -312,11 +388,7 @@ namespace MyKeyA.Editor
 
             while (true)
             {
-                if (Room.InBounds(p.X, p.Y) && Room.GetTile(p.X, p.Y) != tile)
-                {
-                    Room.SetTile(p.X, p.Y, tile);
-                    _dirty = true;
-                }
+                PaintCell(p.X, p.Y, _paintErases);
 
                 if (p == to)
                     break;
@@ -327,21 +399,19 @@ namespace MyKeyA.Editor
             }
         }
 
-        private void FillRect(Point a, Point b, TileType tile)
+        private void FillRect(Point a, Point b, bool erase)
         {
             int left = Math.Max(0, Math.Min(a.X, b.X)), right = Math.Min(Room.Width - 1, Math.Max(a.X, b.X));
             int top = Math.Max(0, Math.Min(a.Y, b.Y)), bottom = Math.Min(Room.Height - 1, Math.Max(a.Y, b.Y));
 
             for (int x = left; x <= right; x++)
                 for (int y = top; y <= bottom; y++)
-                    Room.SetTile(x, y, tile);
-
-            _dirty = true;
+                    PaintCell(x, y, erase);
         }
 
         private void PushUndo()
         {
-            _undo.Push(Room.CloneTiles());
+            _undo.Push((Room.CloneTiles(), Room.CloneZones()));
 
             // Keep the history from growing forever
             if (_undo.Count > MaxUndo)
@@ -361,7 +431,8 @@ namespace MyKeyA.Editor
                 return;
             }
 
-            Room.RestoreTiles(_undo.Pop());
+            var (tiles, zones) = _undo.Pop();
+            Room.Restore(tiles, zones);
             _dirty = true;
             SetStatus("Undone");
         }
@@ -389,6 +460,26 @@ namespace MyKeyA.Editor
             _dirty = true;
             SetStatus("Added walls around the room");
         }
+
+        private void ChangeWaves(int direction)
+        {
+            ZoneSettings settings = Room.GetZoneSettings(_selectedZone);
+            int waves = Math.Clamp(settings.Waves + direction, 1, ZoneSettings.MaxWaves);
+            if (waves == settings.Waves)
+                return;
+
+            settings.Waves = waves;
+            _dirty = true;
+            SetStatus($"Zone {_selectedZone}: {waves} wave{(waves == 1 ? "" : "s")}");
+        }
+
+        private void UpdateModeButtons()
+        {
+            _wavesDownButton.IsVisible = _zoneMode;
+            _wavesUpButton.IsVisible = _zoneMode;
+        }
+
+        private static Color ZoneColor(int zone) => ZoneColors[(zone - 1) % ZoneColors.Length];
 
         // --- Files --- //
 
@@ -511,7 +602,22 @@ namespace MyKeyA.Editor
             for (int y = top; y <= bottom; y++)
                 spriteBatch.Draw(_pixel, new Rectangle(left * size, y * size - 1, (right - left) * size, 2), grid);
 
+            // Combat zones: faint in Tiles mode, strong in Zones mode
+            float zoneAlpha = _zoneMode ? 0.45f : 0.15f;
+            for (int x = left; x < right; x++)
+            {
+                for (int y = top; y < bottom; y++)
+                {
+                    int zone = Room.GetZone(x, y);
+                    if (zone != 0)
+                        spriteBatch.Draw(_pixel, new Rectangle(x * size, y * size, size, size), ZoneColor(zone) * zoneAlpha);
+                }
+            }
+
             DrawOutline(spriteBatch, bounds, 4, new Color(255, 80, 80));
+
+            Color brush = _zoneMode ? ZoneColor(_selectedZone) : SelectedTile.Color;
+            Color eraseBrush = _zoneMode ? Color.Black * 0.3f : Tiles.Default.Color;
 
             if (_rectStart != null && _hoverTile != null)
             {
@@ -520,14 +626,14 @@ namespace MyKeyA.Editor
                     Math.Min(a.X, b.X) * size, Math.Min(a.Y, b.Y) * size,
                     (Math.Abs(a.X - b.X) + 1) * size, (Math.Abs(a.Y - b.Y) + 1) * size);
 
-                Color preview = _rectErases ? Tiles.Default.Color : SelectedTile.Color;
+                Color preview = _rectErases ? eraseBrush : brush;
                 spriteBatch.Draw(_pixel, rect, preview * 0.6f);
                 DrawOutline(spriteBatch, rect, 3, Color.Yellow);
             }
             else if (_hoverTile != null)
             {
                 var rect = new Rectangle(_hoverTile.Value.X * size, _hoverTile.Value.Y * size, size, size);
-                spriteBatch.Draw(_pixel, rect, SelectedTile.Color * 0.5f);
+                spriteBatch.Draw(_pixel, rect, brush * 0.5f);
                 DrawOutline(spriteBatch, rect, 3, Color.Yellow);
             }
         }
@@ -540,7 +646,7 @@ namespace MyKeyA.Editor
             spriteBatch.Draw(_pixel, new Rectangle(PanelX, 0, PanelWidth, 1080), PanelColor);
 
             int x = PanelX + Margin;
-            DrawText(spriteBatch, "ROOM EDITOR", x, 20, TextColor);
+            DrawText(spriteBatch, _zoneMode ? "ROOM EDITOR - ZONES" : "ROOM EDITOR - TILES", x, 20, TextColor);
             DrawText(spriteBatch, "Room name", x, 70, MutedColor);
             _nameBox.Draw(spriteBatch);
 
@@ -549,7 +655,37 @@ namespace MyKeyA.Editor
             foreach (Button button in _buttons)
                 button.Draw(spriteBatch);
 
-            // Palette
+            int infoY = _zoneMode ? DrawZonePalette(spriteBatch, x) : DrawTilePalette(spriteBatch, x);
+
+            // Hovered tile + status + help
+            if (_hoverTile != null)
+            {
+                Point hover = _hoverTile.Value;
+                int zone = Room.GetZone(hover.X, hover.Y);
+                string zoneText = zone == 0 ? "" : $"  (zone {zone})";
+                DrawText(spriteBatch, $"{hover.X}, {hover.Y}: {Room.GetTile(hover.X, hover.Y).Name}{zoneText}", x, infoY, MutedColor);
+            }
+
+            DrawWrapped(spriteBatch, (_dirty ? "* " : "") + _status, x, infoY + 40, PanelWidth - Margin * 2, TextColor);
+
+            string[] help =
+            {
+                "LMB paint   RMB erase",
+                "Shift+drag  rectangle",
+                "Tab         tiles / zones",
+                "WASD        move view",
+                "Ctrl+Z / Ctrl+S",
+                "F1 / Esc    close",
+            };
+            for (int i = 0; i < help.Length; i++)
+                DrawText(spriteBatch, help[i], x, 1080 - Margin - (help.Length - i) * 34, MutedColor, 0.75f);
+
+            spriteBatch.End();
+        }
+
+        // Returns the Y below the palette
+        private int DrawTilePalette(SpriteBatch spriteBatch, int x)
+        {
             for (int i = 0; i < Tiles.Tiles.Count; i++)
             {
                 TileType tile = Tiles.Tiles[i];
@@ -568,39 +704,45 @@ namespace MyKeyA.Editor
                 DrawText(spriteBatch, $"{key}  {tile.Name}", x + 48, y + 3, i == _selectedTile ? TextColor : MutedColor);
             }
 
-            // Hovered tile + status + help
-            int infoY = PaletteTop + Tiles.Tiles.Count * PaletteRowHeight + 10;
-            if (_hoverTile != null)
+            return PaletteTop + Tiles.Tiles.Count * PaletteRowHeight + 10;
+        }
+
+        // Zones 1-9 (marking the ones used in this room) and the selected zone's wave count
+        private int DrawZonePalette(SpriteBatch spriteBatch, int x)
+        {
+            List<int> used = Room.GetUsedZones();
+
+            for (int zone = 1; zone <= Room.MaxZones; zone++)
             {
-                TileType hovered = Room.GetTile(_hoverTile.Value.X, _hoverTile.Value.Y);
-                DrawText(spriteBatch, $"{_hoverTile.Value.X}, {_hoverTile.Value.Y}: {hovered.Name}", x, infoY, MutedColor);
+                int y = PaletteTop + (zone - 1) * ZoneRowHeight;
+                var row = new Rectangle(PanelX + 8, y, PanelWidth - 16, ZoneRowHeight - 2);
+
+                if (zone == _selectedZone)
+                    spriteBatch.Draw(_pixel, row, Color.White * 0.15f);
+
+                var swatch = new Rectangle(x, y + 4, 22, 22);
+                spriteBatch.Draw(_pixel, swatch, ZoneColor(zone));
+
+                string info = used.Contains(zone) ? $"  {Room.GetZoneSettings(zone).Waves}w" : "";
+                DrawText(spriteBatch, $"{zone}  Zone {zone}{info}", x + 36, y + 1, zone == _selectedZone ? TextColor : MutedColor, 0.7f);
             }
 
-            DrawWrapped(spriteBatch, (_dirty ? "* " : "") + _status, x, infoY + 40, PanelWidth - Margin * 2, TextColor);
+            int wavesY = PaletteTop + Room.MaxZones * ZoneRowHeight + 10;
+            DrawText(spriteBatch, $"Waves: {Room.GetZoneSettings(_selectedZone).Waves}", x, wavesY + 6, TextColor);
 
-            string[] help =
-            {
-                "LMB paint   RMB erase",
-                "Shift+drag  rectangle",
-                "WASD        move view",
-                "Ctrl+Z / Ctrl+S",
-                "F1 / Esc    close",
-            };
-            for (int i = 0; i < help.Length; i++)
-                DrawText(spriteBatch, help[i], x, 1080 - Margin - (help.Length - i) * 34, MutedColor, 0.75f);
-
-            spriteBatch.End();
+            return wavesY + 54;
         }
 
         // --- Helpers --- //
 
-        private void AddButton(Rectangle rect, string text, Action onClick)
+        private Button AddButton(Rectangle rect, string text, Action onClick)
         {
             var button = new Button(rect, text, _font, _pixel, ButtonColor, Color.Black, ButtonHover)
             {
                 OnClick = onClick,
             };
             _buttons.Add(button);
+            return button;
         }
 
         private Vector2 ClampCamera(Vector2 position)

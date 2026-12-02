@@ -1,10 +1,12 @@
 ﻿using System;
 using System.Collections.Generic;
+using MyKeyA.Combat;
 using MyKeyA.Entities;
 using MyKeyA.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
+using Microsoft.Xna.Framework.Input;
 
 namespace MyKeyA
 {
@@ -25,8 +27,15 @@ namespace MyKeyA
 
         private readonly Server _server;
         private readonly Client _client;
+        private readonly GameSettings _settings;
 
         private Player _localPlayer;
+
+        // Bullets flying in the current room. Only our own for now: shots aren't sent over the network yet.
+        private readonly List<Projectile> _projectiles = new();
+
+        // Combat zones and their enemies. Singleplayer only for now: multiplayer needs the host to run them.
+        private EncounterManager _encounters;
 
         // Other players' cubes, by player id
         private readonly Dictionary<int, RemotePlayer> _remotePlayers = new();
@@ -61,8 +70,9 @@ namespace MyKeyA
 
         public Client Client => _client;
 
-        public GameManager()
+        public GameManager(GameSettings settings)
         {
+            _settings = settings;
             _server = new Server();
             _client = new Client();
 
@@ -78,6 +88,7 @@ namespace MyKeyA
             _pixel.SetData(new[] { Color.White });
 
             TileSet = TileSet.Load();
+            _encounters = new EncounterManager(CombatData.Load());
         }
 
         // Called from the menu when a new run begins (singleplayer, or when the lobby countdown ends).
@@ -88,6 +99,7 @@ namespace MyKeyA
 
             _remotePlayers.Clear();
             _runPlayerIds.Clear();
+            _projectiles.Clear();
             _positionSendTimer = 0f;
             _timeSinceLastSend = 0f;
 
@@ -111,6 +123,7 @@ namespace MyKeyA
                 ?? CreateFallbackRoom();
 
             _localPlayer = new Player(CurrentRoom.GetSpawnPosition(slot, Player.Size), GetSlotColor(slot));
+            ResetEncounters();
             CameraFollowsPlayer = true;
             UpdateCamera();
 
@@ -128,6 +141,8 @@ namespace MyKeyA
             _runPlayerIds.Clear();
             CurrentRoom = null;
             _localPlayer = null;
+            _projectiles.Clear();
+            _encounters.Reset(null, enabled: false);
         }
 
         // --- Multiplayer lobby --- //
@@ -182,24 +197,74 @@ namespace MyKeyA
 
         // --- Gameplay, only runs while playing --- //
 
-        // acceptInput is false while the window isn't focused, so keys don't get stuck held down
-        public void Update(GameTime gameTime, bool acceptInput)
+        // acceptInput is false while the window isn't focused, so keys don't get stuck held down.
+        // screenScale is the menu scale matrix, needed to turn the mouse position into a world position.
+        public void Update(GameTime gameTime, bool acceptInput, Matrix screenScale)
         {
             if (CurrentRoom == null)
                 return;
 
+            float deltaTime = (float)gameTime.ElapsedGameTime.TotalSeconds;
+
             if (acceptInput)
-                _localPlayer.Update(gameTime, CurrentRoom);
+            {
+                MouseState mouse = Mouse.GetState();
+                Vector2 mouseWorld = MouseToWorld(mouse, screenScale);
+
+                Projectile shot = _localPlayer.Update(gameTime, CurrentRoom, _settings.AimMode, mouseWorld, mouse);
+                if (shot != null)
+                    _projectiles.Add(shot);
+            }
             else
+            {
                 _localPlayer.Stop();
+            }
+
+            // Fights wait while the window is unfocused or the editor is open
+            if (acceptInput)
+                _encounters.Update(deltaTime, _localPlayer);
+
+            UpdateProjectiles(deltaTime);
 
             foreach (RemotePlayer remote in _remotePlayers.Values)
                 remote.Update(gameTime);
 
             if (_isMultiplayerRun && _client.IsConnected)
-                UpdatePositionSending((float)gameTime.ElapsedGameTime.TotalSeconds);
+                UpdatePositionSending(deltaTime);
 
             UpdateCamera();
+        }
+
+        // Called while the singleplayer pause menu is open (the world is frozen, but held input must be dropped)
+        public void StopLocalPlayer()
+        {
+            _localPlayer?.Stop();
+        }
+
+        private void UpdateProjectiles(float deltaTime)
+        {
+            foreach (Projectile projectile in _projectiles)
+            {
+                projectile.Update(deltaTime, CurrentRoom);
+                if (projectile.IsAlive && _encounters.TryHit(projectile))
+                    projectile.Kill();
+            }
+
+            _projectiles.RemoveAll(p => !p.IsAlive);
+        }
+
+        // Every combat zone in the current room becomes un-fought again and all enemies and barriers go away.
+        // Used for new runs, room changes and the editor. Singleplayer only for now.
+        public void ResetEncounters()
+        {
+            _encounters.Reset(CurrentRoom, enabled: !_isMultiplayerRun);
+        }
+
+        // Window pixels -> 1920x1080 virtual screen -> world
+        private Vector2 MouseToWorld(MouseState mouse, Matrix screenScale)
+        {
+            Vector2 screen = Vector2.Transform(new Vector2(mouse.X, mouse.Y), Matrix.Invert(screenScale));
+            return Camera.ScreenToWorld(screen);
         }
 
         // Sends at most 30 times per second, and only when the position or velocity changed.
@@ -244,6 +309,11 @@ namespace MyKeyA
 
             foreach (RemotePlayer remote in _remotePlayers.Values)
                 remote.Draw(spriteBatch, _pixel);
+
+            _encounters.Draw(spriteBatch, _pixel);
+
+            foreach (Projectile projectile in _projectiles)
+                projectile.Draw(spriteBatch, _pixel);
 
             // Local player last so it's always drawn on top
             _localPlayer.Draw(spriteBatch, _pixel);
@@ -290,6 +360,8 @@ namespace MyKeyA
         public void SetRoom(Room room)
         {
             CurrentRoom = room;
+            _projectiles.Clear();
+            ResetEncounters();
             EnsurePlayerIsFree();
         }
 

@@ -9,14 +9,24 @@ namespace MyKeyA.World
     // Reads and writes rooms as Data/Rooms/<name>.json:
     //   { "Rows": [ "#####", "#.P.#", "#####" ] }
     // Each character is a tile symbol from Data/tiles.json, so files can also be edited by hand.
+    // Rooms with combat zones also have:
+    //   "Zones": [ ".....", ".111.", "....." ]   ('.' = no zone, '1'..'9' = zone number)
+    //   "ZoneSettings": [ { "Id": 1, "Waves": 2 } ]
     internal static class RoomStorage
     {
         private sealed class RoomFile
         {
             public List<string> Rows { get; set; } = new();
+            public List<string> Zones { get; set; }
+            public List<ZoneSettings> ZoneSettings { get; set; }
         }
 
-        private static readonly JsonSerializerOptions WriteOptions = new() { WriteIndented = true };
+        // Rooms without zones are saved without the zone fields
+        private static readonly JsonSerializerOptions WriteOptions = new()
+        {
+            WriteIndented = true,
+            DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull,
+        };
 
         private static string _sourceDirectory;
         private static bool _searchedSource;
@@ -74,7 +84,9 @@ if (File.Exists(Path.Combine(dir.FullName, "MyKeyA.csproj")))
             if (file?.Rows == null || file.Rows.Count == 0)
                 return null;
 
-            return Room.FromRows(name, file.Rows, tileSet);
+            Room room = Room.FromRows(name, file.Rows, tileSet);
+            room.LoadZones(file.Zones, file.ZoneSettings);
+            return room;
         }
 
         // Writes to the project folder (so it ends up in git) and next to the exe (so it loads right away)
@@ -83,7 +95,15 @@ if (File.Exists(Path.Combine(dir.FullName, "MyKeyA.csproj")))
             if (!IsValidName(room.Name))
                 throw new ArgumentException($"'{room.Name}' isn't a valid room name.");
 
-            string json = JsonSerializer.Serialize(new RoomFile { Rows = room.ToRows().ToList() }, WriteOptions);
+            string[] zoneRows = room.ZoneRowsOrNull();
+            var file = new RoomFile
+            {
+                Rows = room.ToRows().ToList(),
+                Zones = zoneRows?.ToList(),
+                ZoneSettings = zoneRows == null ? null : room.GetSavedZoneSettings(),
+            };
+
+            string json = JsonSerializer.Serialize(file, WriteOptions);
             string savedTo = null;
 
             foreach (string dir in new[] { SourceDirectory, OutputDirectory })

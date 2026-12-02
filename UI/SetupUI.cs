@@ -75,6 +75,7 @@ namespace MyKeyA.UI
         internal Button _sfxDownButton;
         internal Button _sfxUpButton;
         internal Button _fullscreenButton;
+        internal Button _aimModeButton;
         internal Button _settingsBackButton;
 
         // Pause menu (Esc while playing)
@@ -181,6 +182,7 @@ namespace MyKeyA.UI
             {
                 case MenuState.Settings:
                     _fullscreenButton.SetText(_settings.Fullscreen ? "Fullscreen: On" : "Fullscreen: Off");
+                    _aimModeButton.SetText(_settings.AimMode == AimMode.Mouse ? "Aim: Mouse" : "Aim: Arrow keys");
                     _masterDownButton.IsEnabled = _settings.MasterVolume > 0;
                     _masterUpButton.IsEnabled = _settings.MasterVolume < 100;
                     _musicDownButton.IsEnabled = _settings.MusicVolume > 0;
@@ -312,6 +314,11 @@ namespace MyKeyA.UI
                 _game.ApplyDisplayMode();
                 _settings.Save();
             };
+            _aimModeButton.OnClick = () =>
+            {
+                _settings.AimMode = _settings.AimMode == AimMode.Mouse ? AimMode.ArrowKeys : AimMode.Mouse;
+                _settings.Save();
+            };
             _settingsBackButton.OnClick = () => _menuManager.Back();
 
             // Pause menu
@@ -436,7 +443,7 @@ namespace MyKeyA.UI
                 _masterDownButton, _masterUpButton,
                 _musicDownButton, _musicUpButton,
                 _sfxDownButton, _sfxUpButton,
-                _fullscreenButton, _settingsBackButton,
+                _fullscreenButton, _aimModeButton, _settingsBackButton,
             };
 
             _menuTextBoxes[MenuState.Join] = new[] { _lobbyCodeTextBox };

@@ -276,6 +276,8 @@ namespace MyKeyA.UI
             DrawCenteredAt(spriteBatch, _menuFont, $"{_settings.SfxVolume}%", valueCenterX, 580f, TextColor);
 
             DrawLabel(spriteBatch, "Display", labelX, 660f);
+
+            DrawLabel(spriteBatch, "Aiming", labelX, 740f);
         }
 
         private void DrawLobby(SpriteBatch spriteBatch)

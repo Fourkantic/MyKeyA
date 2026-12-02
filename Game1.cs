@@ -79,7 +79,7 @@ namespace MyKeyA
 
         protected override void Initialize()
         {
-            _gameManager = new GameManager();
+            _gameManager = new GameManager(_settings);
 
             _settings.ApplyAudio();
 
@@ -126,7 +126,7 @@ namespace MyKeyA
                     _roomEditor.Update(gameTime, _menuManager.ScaleMatrix, IsActive);
 #endif
                 // The player can't move while the editor is open
-                _gameManager.Update(gameTime, IsActive && !IsEditorOpen);
+                _gameManager.Update(gameTime, IsActive && !IsEditorOpen, _menuManager.ScaleMatrix);
 
                 if (escapePressed && !editorWasOpen && !IsEditorOpen)
                     _menuManager.OpenMenu(MenuManager.MenuState.Paused);
@@ -140,7 +140,9 @@ namespace MyKeyA
 
                 // Multiplayer can't pause for everyone: keep the world (and our position updates) running
                 if (_menuManager.IsInRun && _gameManager.IsMultiplayerRun)
-                    _gameManager.Update(gameTime, acceptInput: false);
+                    _gameManager.Update(gameTime, acceptInput: false, _menuManager.ScaleMatrix);
+                else if (_menuManager.IsInRun)
+                    _gameManager.StopLocalPlayer();
             }
 
             base.Update(gameTime);
