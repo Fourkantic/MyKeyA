@@ -13,9 +13,14 @@ namespace MyKeyA
         public const int MaxPlayers = 4;
         public const int MinPlayersToStart = 2;
         public const float CountdownSeconds = 3f;
-        public const string ConnectionKey = "MyKeyA-v3";
+        // Change this whenever network messages change, so older builds can't join and misread them
+        public const string ConnectionKey = "MyKeyA-v4";
         public const float PositionSendInterval = 1f / 30f; // clients send up to 30 times per second
         public const int MaxRoomRows = 200;
+
+        // Sanity limits for forwarded shots (normal values are far below these)
+        private const float MaxShotSpeed = 5000f;
+        private const float MaxShotRange = 5000f;
 
         private sealed class LobbyPlayer
         {
@@ -180,6 +185,18 @@ namespace MyKeyA
                 return;
             }
 
+            if ((MessageType)typeByte == MessageType.ShotFired)
+            {
+                if (_gameStarted &&
+                    reader.TryGetFloat(out float sx) && reader.TryGetFloat(out float sy) &&
+                    reader.TryGetFloat(out float dx) && reader.TryGetFloat(out float dy) &&
+                    reader.TryGetFloat(out float speed) && reader.TryGetFloat(out float range))
+                {
+                    ForwardShot(sender, sx, sy, dx, dy, speed, range);
+                }
+                return;
+            }
+
             // The remaining messages are host-only lobby actions
             bool isHost = _players[0] == sender;
             if (!isHost || _gameStarted)
@@ -293,6 +310,36 @@ namespace MyKeyA
             SendToAll(_writer, DeliveryMethod.Sequenced);
 
             // Send now instead of waiting for LiteNetLib's next send cycle
+            _server.TriggerUpdate();
+        }
+
+        // Sends a shot to everyone except the shooter (who already has it). Broken values are dropped.
+        private void ForwardShot(LobbyPlayer shooter, float x, float y, float dx, float dy, float speed, float range)
+        {
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(dx) || !float.IsFinite(dy) ||
+                !float.IsFinite(speed) || !float.IsFinite(range))
+                return;
+
+            float length = MathF.Sqrt(dx * dx + dy * dy);
+            if (length < 0.001f)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.PlayerShot);
+            _writer.Put(shooter.Id);
+            _writer.Put(x);
+            _writer.Put(y);
+            _writer.Put(dx / length);
+            _writer.Put(dy / length);
+            _writer.Put(Math.Clamp(speed, 0f, MaxShotSpeed));
+            _writer.Put(Math.Clamp(range, 0f, MaxShotRange));
+
+            foreach (LobbyPlayer player in _players)
+            {
+                if (player != shooter)
+                    player.Peer.Send(_writer, DeliveryMethod.ReliableUnordered);
+            }
+
             _server.TriggerUpdate();
         }
 

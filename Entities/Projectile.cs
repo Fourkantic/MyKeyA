@@ -16,7 +16,15 @@ namespace MyKeyA.Entities
         public Color Color { get; }
         public int Damage { get; }
 
+        // Another player's bullet, copied from the network: drawn and stopped by walls, but never hits enemies
+        // (the shooter's own game decides that)
+        public bool IsCosmetic { get; init; }
+
         public Rectangle Bounds => new Rectangle((int)Position.X, (int)Position.Y, Size, Size);
+        public Vector2 Center => Position + new Vector2(Size / 2f);
+
+        // Total flight time in seconds (range = speed * lifetime)
+        public float Lifetime { get; }
 
         // False once it hit a wall or flew its full range; GameManager removes it then
         public bool IsAlive { get; private set; } = true;
@@ -29,6 +37,7 @@ namespace MyKeyA.Entities
             Position = center - new Vector2(Size / 2f);
             Velocity = velocity;
             Color = color;
+            Lifetime = lifetime;
             _lifetimeLeft = lifetime;
         }
 

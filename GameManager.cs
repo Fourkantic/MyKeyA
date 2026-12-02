@@ -83,6 +83,7 @@ namespace MyKeyA
             _client = new Client();
 
             _client.PositionsReceived += OnPositionsReceived;
+            _client.ShotReceived += OnShotReceived;
             _client.Disconnected += _ => _remotePlayers.Clear();
         }
 
@@ -224,7 +225,13 @@ namespace MyKeyA
 
                 Projectile shot = _localPlayer.Update(gameTime, CurrentRoom, _settings.AimMode, mouseWorld, mouse);
                 if (shot != null)
+                {
                     _projectiles.Add(shot);
+
+                    // Let the other players see it
+                    if (_isMultiplayerRun && _client.IsConnected)
+                        SendShot(shot);
+                }
             }
             else
             {
@@ -262,7 +269,7 @@ namespace MyKeyA
             foreach (Projectile projectile in _projectiles)
             {
                 projectile.Update(deltaTime, CurrentRoom);
-                if (projectile.IsAlive && _encounters.TryHit(projectile))
+                if (projectile.IsAlive && !projectile.IsCosmetic && _encounters.TryHit(projectile))
                     projectile.Kill();
             }
 
@@ -274,6 +281,33 @@ namespace MyKeyA
         public void ResetEncounters()
         {
             _encounters.Reset(CurrentRoom, enabled: !_isMultiplayerRun);
+        }
+
+        private void SendShot(Projectile shot)
+        {
+            Vector2 direction = Vector2.Normalize(shot.Velocity);
+            float speed = shot.Velocity.Length();
+
+            _client.SendShot(
+                shot.Center.X, shot.Center.Y,
+                direction.X, direction.Y,
+                speed, speed * shot.Lifetime);
+        }
+
+        // Another player fired: spawn a copy of their bullet so we see it too
+        private void OnShotReceived(RemoteShot shot)
+        {
+            if (!_isMultiplayerRun || CurrentRoom == null || shot.PlayerId == _localPlayerId || shot.Speed <= 0f)
+                return;
+
+            var direction = new Vector2(shot.DirectionX, shot.DirectionY);
+            Color color = GetSlotColor(_runPlayerIds.IndexOf(shot.PlayerId));
+
+            _projectiles.Add(new Projectile(
+                new Vector2(shot.X, shot.Y), direction * shot.Speed, shot.Range / shot.Speed, color, damage: 0)
+            {
+                IsCosmetic = true,
+            });
         }
 
         // Window pixels -> 1920x1080 virtual screen -> world

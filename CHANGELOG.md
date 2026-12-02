@@ -60,8 +60,11 @@ Started 2026-12-02.
 - **Added** Game Over screen ("You died"): **Try again** starts a new run on the same difficulty, **Main menu** goes back to the main menu.
 - **Fixed** Clicking *Resume*, a difficulty button or *Try again* no longer fires a shot.
 
+### Multiplayer
+- **Fixed** Shots were only visible to the player who fired them (from `BugsAndIssues.md`). Each shot is now sent to the other players, who see a copy of the bullet in the shooter's color. The copies are only for show: they stop at walls but never deal damage, because the shooter's game (later the host) decides hits. *(needs testing)*
+- **Changed** Network version bumped to `MyKeyA-v4` (new `ShotFired` / `PlayerShot` messages). Players on an older build get "Your game version doesn't match the host's".
+
 ### Known issues / not done yet
-- Shots are only visible to the player who fired them (from `BugsAndIssues.md`).
 - Combat zones and enemies only work in singleplayer. Multiplayer needs the host to run them.
 - In multiplayer, being pulled into a zone has no fade yet.
 - Hard difficulty doesn't change anything yet.

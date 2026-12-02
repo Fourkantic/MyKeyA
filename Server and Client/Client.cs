@@ -20,6 +20,7 @@ namespace MyKeyA
         public event Action<StartGameInfo> GameStarted;
         public event Action<string> Disconnected;
         public event Action<IReadOnlyList<PlayerPosition>> PositionsReceived;
+        public event Action<RemoteShot> ShotReceived;
 
         // Null until the server has sent the first lobby update
         public LobbyState Lobby { get; private set; }
@@ -133,6 +134,24 @@ namespace MyKeyA
             _client.TriggerUpdate();
         }
 
+        // Sent by GameManager when the local player fires. Reliable so other players don't miss shots.
+        public void SendShot(float x, float y, float directionX, float directionY, float speed, float range)
+        {
+            if (_serverPeer == null)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.ShotFired);
+            _writer.Put(x);
+            _writer.Put(y);
+            _writer.Put(directionX);
+            _writer.Put(directionY);
+            _writer.Put(speed);
+            _writer.Put(range);
+            _serverPeer.Send(_writer, DeliveryMethod.ReliableUnordered);
+            _client.TriggerUpdate();
+        }
+
         public void Update()
         {
             if (_client.IsRunning)
@@ -196,6 +215,14 @@ namespace MyKeyA
                             reader.GetFloat(), reader.GetFloat()));
 
                     PositionsReceived?.Invoke(positions);
+                    break;
+
+                case MessageType.PlayerShot:
+                    ShotReceived?.Invoke(new RemoteShot(
+                        reader.GetByte(),
+                        reader.GetFloat(), reader.GetFloat(),
+                        reader.GetFloat(), reader.GetFloat(),
+                        reader.GetFloat(), reader.GetFloat()));
                     break;
             }
         }

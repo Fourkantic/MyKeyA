@@ -17,11 +17,19 @@ namespace MyKeyA
 
         // Client (any player) -> Server
         PlayerPosition,    // this client's own cube position + velocity
+
+        // Added in v0.2. New types go at the end so the earlier byte values stay the same.
+        ShotFired,         // Client -> Server: this client fired a bullet
+        PlayerShot,        // Server -> Clients: someone else fired a bullet (to draw it)
     }
 
     // One entry in a PlayerPositions message.
     // Sequence goes up by one every time that player sends, so repeats of an old update can be ignored.
     internal readonly record struct PlayerPosition(int PlayerId, ushort Sequence, float X, float Y, float VelocityX, float VelocityY);
+
+    // A bullet fired by another player, only drawn (the shooter's own game decides what it hits).
+    // X/Y is where it started (center), Direction is normalized.
+    internal readonly record struct RemoteShot(int PlayerId, float X, float Y, float DirectionX, float DirectionY, float Speed, float Range);
 
     // Sent once when the countdown ends. Rows is the host's room (empty = load the room file locally).
     internal sealed record StartGameInfo(Difficulty Difficulty, string RoomName, IReadOnlyList<string> Rows);
