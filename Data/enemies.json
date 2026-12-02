@@ -1,6 +1,6 @@
 {
   "Enemies": [
-    { "Id": "employee", "Name": "Employee", "Color": "#BE3232", "Size": 36, "Speed": 130, "Health": 3 },
-    { "Id": "wardrobe", "Name": "Wardrobe", "Color": "#7A4A2A", "Size": 52, "Speed": 70,  "Health": 8 }
+    { "Id": "employee", "Name": "Employee", "Color": "#BE3232", "Size": 36, "Speed": 130, "Health": 3, "ContactDamage": 10 },
+    { "Id": "wardrobe", "Name": "Wardrobe", "Color": "#7A4A2A", "Size": 52, "Speed": 70,  "Health": 8, "ContactDamage": 20 }
   ]
 }

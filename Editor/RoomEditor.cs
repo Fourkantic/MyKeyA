@@ -19,7 +19,12 @@ namespace MyKeyA.Editor
         private const int Margin = 20;
         private const int PaletteTop = 470;
         private const int PaletteRowHeight = 46;
-        private const int ZoneRowHeight = 30;
+        // Zones mode shows zones 1-9 as a 3x3 grid so it fits above the status and help text
+        private const int ZoneGridColumns = 3;
+        private const int ZoneCellHeight = 44;
+        private const int ZoneCellWidth = (PanelWidth - Margin * 2) / ZoneGridColumns;
+        private const int ZoneGridRows = (9 + ZoneGridColumns - 1) / ZoneGridColumns;
+        private const int WavesRowY = PaletteTop + ZoneGridRows * ZoneCellHeight + 10;
         private const float PanSpeed = 900f;
         private const int MaxUndo = 50;
         private const float ConfirmSeconds = 3f;
@@ -109,10 +114,9 @@ namespace MyKeyA.Editor
             AddButton(new Rectangle(x2, 390, half, 50), "Undo", Undo);
 
             // Zones mode only: waves for the selected zone
-            int wavesY = PaletteTop + Room.MaxZones * ZoneRowHeight + 10;
             int small = 60;
-            _wavesDownButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small * 2 - 10, wavesY, small, 44), "-", () => ChangeWaves(-1));
-            _wavesUpButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small, wavesY, small, 44), "+", () => ChangeWaves(1));
+            _wavesDownButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small * 2 - 10, WavesRowY, small, 44), "-", () => ChangeWaves(-1));
+            _wavesUpButton = AddButton(new Rectangle(PanelX + PanelWidth - Margin - small, WavesRowY, small, 44), "+", () => ChangeWaves(1));
             UpdateModeButtons();
         }
 
@@ -281,9 +285,12 @@ namespace MyKeyA.Editor
                 {
                     if (_zoneMode)
                     {
-                        int index = (int)((screen.Y - PaletteTop) / ZoneRowHeight);
-                        if (index >= 0 && index < Room.MaxZones)
-                            _selectedZone = index + 1;
+                        int column = (int)((screen.X - (PanelX + Margin)) / ZoneCellWidth);
+                        int row = (int)((screen.Y - PaletteTop) / ZoneCellHeight);
+                        int zone = row * ZoneGridColumns + column + 1;
+
+                        if (column >= 0 && column < ZoneGridColumns && row < ZoneGridRows && zone <= Room.MaxZones)
+                            _selectedZone = zone;
                     }
                     else
                     {
@@ -707,30 +714,34 @@ namespace MyKeyA.Editor
             return PaletteTop + Tiles.Tiles.Count * PaletteRowHeight + 10;
         }
 
-        // Zones 1-9 (marking the ones used in this room) and the selected zone's wave count
+        // Zones 1-9 as a 3x3 grid. Zones used in this room show their wave count ("2w"); unused ones are dimmed.
         private int DrawZonePalette(SpriteBatch spriteBatch, int x)
         {
             List<int> used = Room.GetUsedZones();
 
             for (int zone = 1; zone <= Room.MaxZones; zone++)
             {
-                int y = PaletteTop + (zone - 1) * ZoneRowHeight;
-                var row = new Rectangle(PanelX + 8, y, PanelWidth - 16, ZoneRowHeight - 2);
+                int column = (zone - 1) % ZoneGridColumns;
+                int row = (zone - 1) / ZoneGridColumns;
+                var cell = new Rectangle(x + column * ZoneCellWidth, PaletteTop + row * ZoneCellHeight, ZoneCellWidth - 6, ZoneCellHeight - 6);
+                bool isUsed = used.Contains(zone);
 
                 if (zone == _selectedZone)
-                    spriteBatch.Draw(_pixel, row, Color.White * 0.15f);
+                {
+                    spriteBatch.Draw(_pixel, cell, Color.White * 0.15f);
+                    DrawOutline(spriteBatch, cell, 2, TextColor);
+                }
 
-                var swatch = new Rectangle(x, y + 4, 22, 22);
-                spriteBatch.Draw(_pixel, swatch, ZoneColor(zone));
+                var swatch = new Rectangle(cell.X + 6, cell.Y + 8, 22, 22);
+                spriteBatch.Draw(_pixel, swatch, ZoneColor(zone) * (isUsed ? 1f : 0.4f));
 
-                string info = used.Contains(zone) ? $"  {Room.GetZoneSettings(zone).Waves}w" : "";
-                DrawText(spriteBatch, $"{zone}  Zone {zone}{info}", x + 36, y + 1, zone == _selectedZone ? TextColor : MutedColor, 0.7f);
+                string label = isUsed ? $"{zone} {Room.GetZoneSettings(zone).Waves}w" : zone.ToString();
+                DrawText(spriteBatch, label, cell.X + 36, cell.Y + 5, zone == _selectedZone ? TextColor : MutedColor, 0.75f);
             }
 
-            int wavesY = PaletteTop + Room.MaxZones * ZoneRowHeight + 10;
-            DrawText(spriteBatch, $"Waves: {Room.GetZoneSettings(_selectedZone).Waves}", x, wavesY + 6, TextColor);
+            DrawText(spriteBatch, $"Zone {_selectedZone} waves: {Room.GetZoneSettings(_selectedZone).Waves}", x, WavesRowY + 8, TextColor, 0.75f);
 
-            return wavesY + 54;
+            return WavesRowY + 56;
         }
 
         // --- Helpers --- //

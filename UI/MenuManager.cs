@@ -24,6 +24,7 @@ namespace MyKeyA.UI
             Lobby,
             Playing,
             Paused,
+            GameOver,
         }
 
         // Menus are laid out on a virtual resolution, then scaled and centered to fit the window
@@ -45,6 +46,7 @@ namespace MyKeyA.UI
             { MenuState.Settings, ("Settings", 170f) },
             { MenuState.Lobby, ("Lobby", 140f) },
             { MenuState.Paused, ("Paused", 280f) },
+            { MenuState.GameOver, ("You died", 280f) },
         };
 
         // Previously opened menus, so Back always returns to where the player came from
@@ -74,8 +76,8 @@ namespace MyKeyA.UI
         // (or Settings opened from it) is showing
         public bool IsInRun { get; private set; }
 
-        // The pause menu is drawn on top of the game world
-        public bool ShowsWorldBehindMenu => CurrentMenu == MenuState.Paused;
+        // The pause and game over menus are drawn on top of the game world
+        public bool ShowsWorldBehindMenu => CurrentMenu == MenuState.Paused || CurrentMenu == MenuState.GameOver;
 
         // Shown on the Multiplayer and Join screens (errors, "Joining lobby...")
         public string StatusMessage { get; set; } = "";
@@ -218,8 +220,8 @@ namespace MyKeyA.UI
         {
             spriteBatch.Begin(transformMatrix: _scaleMatrix);
 
-            // Pause menu: fade the game world behind it (oversized so it also covers the letterbox bars)
-            if (CurrentMenu == MenuState.Paused)
+            // Pause / game over: fade the game world behind it (oversized so it also covers the letterbox bars)
+            if (ShowsWorldBehindMenu)
                 spriteBatch.Draw(_pixel, new Rectangle(-VirtualWidth, -VirtualHeight, VirtualWidth * 3, VirtualHeight * 3), Color.White * 0.7f);
 
             if (Titles.TryGetValue(CurrentMenu, out var title))

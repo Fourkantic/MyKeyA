@@ -9,7 +9,7 @@ namespace MyKeyA.Combat
 {
     // Runs the combat zones of the current room:
     //   1. A player steps fully inside a zone that hasn't been cleared
-    //   2. Countdown: the zone flashes for a moment
+    //   2. Countdown: see-through furniture shows where the zone is about to close
     //   3. Every opening around the zone fills with furniture (sealed), and anyone still
     //      outside is pulled to a free tile inside, so the whole team is in the fight
     //   4. Waves spawn from the floor's enemy pool, one after another
@@ -24,7 +24,7 @@ namespace MyKeyA.Combat
             public int Id;
             public ZoneState State;
             public int WavesLeft;
-            public List<Point> Tiles; // all tiles of the zone, for the countdown flash
+            public List<Point> Openings; // where the furniture appears; previewed during the countdown
         }
 
         private const float CountdownSeconds = 2.5f;
@@ -63,7 +63,7 @@ namespace MyKeyA.Combat
                 return;
 
             foreach (int id in room.GetUsedZones())
-                _zones.Add(new Zone { Id = id, State = ZoneState.Waiting, Tiles = room.GetZoneTiles(id, walkableOnly: false) });
+                _zones.Add(new Zone { Id = id, State = ZoneState.Waiting, Openings = room.GetZoneOpenings(id) });
         }
 
         public void Update(float deltaTime, Player player)
@@ -89,6 +89,7 @@ namespace MyKeyA.Combat
                 enemy.Update(deltaTime, _room, player.Center, Player.Size);
 
             SeparateEnemies();
+            ApplyContactDamage(player);
 
             if (_enemies.Count > 0)
                 return;
@@ -125,18 +126,19 @@ namespace MyKeyA.Combat
 
         public void Draw(SpriteBatch spriteBatch, Texture2D pixel)
         {
-            // Countdown: the zone flashes, faster as the seal gets close
+            // Countdown: ghost furniture in every opening, getting more solid as the seal gets close
             if (_activeZone != null && _activeZone.State == ZoneState.CountingDown)
             {
-                float speed = _countdown < 1f ? 16f : 8f;
-                bool on = (int)(_countdown * speed) % 2 == 0;
-                Color flash = new Color(230, 60, 60) * (on ? 0.22f : 0.08f);
+                float progress = 1f - MathHelper.Clamp(_countdown / CountdownSeconds, 0f, 1f);
+                float pulse = 0.5f + 0.5f * MathF.Sin(progress * MathHelper.TwoPi * 4f);
+                float alpha = MathHelper.Lerp(0.15f, 0.55f, progress) + pulse * 0.1f;
+                Color ghost = _room.TileSet.BarrierTile.Color * alpha;
 
-                foreach (Point tile in _activeZone.Tiles)
+                foreach (Point tile in _activeZone.Openings)
                 {
-                    spriteBatch.Draw(pixel,
-                        new Rectangle(tile.X * Room.TileSize, tile.Y * Room.TileSize, Room.TileSize, Room.TileSize),
-                        flash);
+                    var rect = new Rectangle(tile.X * Room.TileSize, tile.Y * Room.TileSize, Room.TileSize, Room.TileSize);
+                    rect.Inflate(-4, -4);
+                    spriteBatch.Draw(pixel, rect, ghost);
                 }
             }
 
@@ -144,8 +146,31 @@ namespace MyKeyA.Combat
                 enemy.Draw(spriteBatch, pixel);
         }
 
+        // Enemies stop right at the player's edge, so "touching" allows a couple of pixels of gap
+        private void ApplyContactDamage(Player player)
+        {
+            if (player.IsDead)
+                return;
+
+            Rectangle playerBounds = player.Bounds;
+            foreach (Enemy enemy in _enemies)
+            {
+                if (enemy.IsSpawning || enemy.Type.ContactDamage <= 0)
+                    continue;
+
+                Rectangle reach = enemy.Bounds;
+                reach.Inflate(2, 2);
+
+                if (reach.Intersects(playerBounds) && player.TakeDamage(enemy.Type.ContactDamage, enemy.Center))
+                    return; // i-frames started, nothing else can hurt this frame
+            }
+        }
+
         private void TryStartCountdown(Player player)
         {
+            if (player.IsDead)
+                return;
+
             foreach (Zone zone in _zones)
             {
                 if (zone.State == ZoneState.Waiting && _room.IsInsideZone(player.Position, Player.Size, zone.Id))
@@ -168,7 +193,7 @@ namespace MyKeyA.Combat
             // In multiplayer this will run for every living player.
             PullInside(player, zone);
 
-            _room.SetBarriers(_room.GetZoneOpenings(zone.Id));
+            _room.SetBarriers(zone.Openings);
             SpawnWave(player);
         }
 

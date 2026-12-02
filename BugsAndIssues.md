@@ -3,4 +3,4 @@
 
 
 # Other
-- 
+- Shots are only renderd to the client shooting, not to other clients.

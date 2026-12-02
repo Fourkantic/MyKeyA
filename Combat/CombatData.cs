@@ -17,6 +17,7 @@ namespace MyKeyA.Combat
         public int Size { get; set; } = 36;      // pixels, kept smaller than a tile
         public float Speed { get; set; } = 120f; // pixels per second
         public int Health { get; set; } = 3;
+        public int ContactDamage { get; set; } = 10; // damage when it touches a player
 
         [JsonIgnore]
         public Color DrawColor { get; set; }
@@ -90,6 +91,7 @@ namespace MyKeyA.Combat
                 enemy.Size = Math.Clamp(enemy.Size, 8, Room.TileSize - 4);
                 enemy.Speed = Math.Max(0f, enemy.Speed);
                 enemy.Health = Math.Max(1, enemy.Health);
+                enemy.ContactDamage = Math.Max(0, enemy.ContactDamage);
                 enemy.DrawColor = ColorParser.Parse(enemy.Color, Microsoft.Xna.Framework.Color.Red);
                 data._enemies[enemy.Id] = enemy;
             }

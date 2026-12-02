@@ -83,6 +83,10 @@ namespace MyKeyA.UI
         internal Button _pauseSettingsButton;
         internal Button _leaveGameButton;
 
+        // Game over (singleplayer death)
+        internal Button _tryAgainButton;
+        internal Button _gameOverMenuButton;
+
         // Other buttons
         internal Button _backButton;
 
@@ -324,6 +328,14 @@ namespace MyKeyA.UI
             // Pause menu
             _resumeButton.OnClick = () => _menuManager.Back();
             _pauseSettingsButton.OnClick = () => _menuManager.OpenMenu(MenuState.Settings);
+            // Game over: a new run on the same difficulty, or back to the main menu
+            _tryAgainButton.OnClick = () => StartGame(_gameManager.Difficulty);
+            _gameOverMenuButton.OnClick = () =>
+            {
+                _gameManager.EndRun();
+                _menuManager.LeaveRun();
+            };
+
             _leaveGameButton.OnClick = () =>
             {
                 _gameManager.EndRun(); // in multiplayer this leaves the lobby (and closes it if we're the host)
@@ -432,6 +444,7 @@ namespace MyKeyA.UI
             _menuButtons[MenuState.Difficulty] = new[] { _normalButton, _hardButton, _backButton };
             _menuButtons[MenuState.ExitConfirm] = new[] { _exitYesButton, _exitNoButton };
             _menuButtons[MenuState.Paused] = new[] { _resumeButton, _pauseSettingsButton, _leaveGameButton };
+            _menuButtons[MenuState.GameOver] = new[] { _tryAgainButton, _gameOverMenuButton };
             _menuButtons[MenuState.Multiplayer] = new[] { _hostButton, _joinButton, _backButton };
             _menuButtons[MenuState.Join] = new[] { _pasteCodeButton, _joinLobbyButton, _joinBackButton };
             _menuButtons[MenuState.Lobby] = new[]

@@ -128,7 +128,9 @@ namespace MyKeyA
                 // The player can't move while the editor is open
                 _gameManager.Update(gameTime, IsActive && !IsEditorOpen, _menuManager.ScaleMatrix);
 
-                if (escapePressed && !editorWasOpen && !IsEditorOpen)
+                if (_gameManager.IsGameOver)
+                    _menuManager.OpenMenu(MenuManager.MenuState.GameOver);
+                else if (escapePressed && !editorWasOpen && !IsEditorOpen)
                     _menuManager.OpenMenu(MenuManager.MenuState.Paused);
             }
             else
@@ -164,6 +166,9 @@ namespace MyKeyA
                     _roomEditor.DrawWorldOverlay(_spriteBatch);
 #endif
                 _spriteBatch.End();
+
+                if (!IsEditorOpen)
+                    _gameManager.DrawHud(_spriteBatch, _menuManager.ScaleMatrix);
 
 #if DEBUG
                 if (IsEditorOpen)

@@ -56,6 +56,12 @@ namespace MyKeyA
         private Vector2 _lastSentVelocity;
 
         private Texture2D _pixel;
+        private SpriteFont _hudFont;
+
+        // Singleplayer: how long the player has been dead. The game over screen waits a moment
+        // so the death can be seen.
+        private const float DeathPauseSeconds = 1f;
+        private float _timeSinceDeath;
 
         public TileSet TileSet { get; private set; }
         public Room CurrentRoom { get; private set; }
@@ -87,6 +93,7 @@ namespace MyKeyA
             _pixel = new Texture2D(graphicsDevice, 1, 1);
             _pixel.SetData(new[] { Color.White });
 
+            _hudFont = content.Load<SpriteFont>("Fonts/MenuFont");
             TileSet = TileSet.Load();
             _encounters = new EncounterManager(CombatData.Load());
         }
@@ -100,6 +107,7 @@ namespace MyKeyA
             _remotePlayers.Clear();
             _runPlayerIds.Clear();
             _projectiles.Clear();
+            _timeSinceDeath = 0f;
             _positionSendTimer = 0f;
             _timeSinceLastSend = 0f;
 
@@ -206,6 +214,9 @@ namespace MyKeyA
 
             float deltaTime = (float)gameTime.ElapsedGameTime.TotalSeconds;
 
+            if (_localPlayer.IsDead)
+                _timeSinceDeath += deltaTime;
+
             if (acceptInput)
             {
                 MouseState mouse = Mouse.GetState();
@@ -234,6 +245,11 @@ namespace MyKeyA
 
             UpdateCamera();
         }
+
+        // True once the singleplayer death pause is over; Game1 then opens the game over screen.
+        // In multiplayer a dead player waits for the next floor instead (revive isn't built yet).
+        public bool IsGameOver =>
+            !_isMultiplayerRun && _localPlayer != null && _localPlayer.IsDead && _timeSinceDeath >= DeathPauseSeconds;
 
         // Called while the singleplayer pause menu is open (the world is frozen, but held input must be dropped)
         public void StopLocalPlayer()
@@ -317,6 +333,35 @@ namespace MyKeyA
 
             // Local player last so it's always drawn on top
             _localPlayer.Draw(spriteBatch, _pixel);
+        }
+
+        // Screen-space overlay (health bar). Drawn on the 1920x1080 virtual screen, after the world.
+        public void DrawHud(SpriteBatch spriteBatch, Matrix screenScale)
+        {
+            if (_localPlayer == null || CurrentRoom == null)
+                return;
+
+            var bar = new Rectangle(30, 30, 360, 34);
+            float fraction = MathHelper.Clamp(_localPlayer.Health / (float)_localPlayer.MaxHealth, 0f, 1f);
+            var fill = new Rectangle(bar.X, bar.Y, (int)(bar.Width * fraction), bar.Height);
+
+            // Red when healthy, darker as it drops
+            Color fillColor = Color.Lerp(new Color(120, 25, 25), new Color(215, 55, 55), fraction);
+
+            spriteBatch.Begin(transformMatrix: screenScale);
+
+            spriteBatch.Draw(_pixel, new Rectangle(bar.X - 3, bar.Y - 3, bar.Width + 6, bar.Height + 6), Color.Black * 0.75f);
+            spriteBatch.Draw(_pixel, bar, new Color(40, 40, 45));
+            spriteBatch.Draw(_pixel, fill, fillColor);
+
+            string text = $"{_localPlayer.Health} / {_localPlayer.MaxHealth}";
+            const float scale = 0.7f;
+            Vector2 size = _hudFont.MeasureString(text) * scale;
+            var position = new Vector2(bar.Center.X - size.X / 2f, bar.Center.Y - size.Y / 2f);
+            spriteBatch.DrawString(_hudFont, text, position + Vector2.One, Color.Black, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+            spriteBatch.DrawString(_hudFont, text, position, Color.White, 0f, Vector2.Zero, scale, SpriteEffects.None, 0f);
+
+            spriteBatch.End();
         }
 
         private void OnPositionsReceived(IReadOnlyList<PlayerPosition> positions)

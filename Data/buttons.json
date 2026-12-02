@@ -31,6 +31,8 @@
     {"Id": "SettingsBackButton", "X": 810, "Y": 860, "Width": 300, "Height": 60, "Text": "Back", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"},
     {"Id": "ResumeButton", "X": 810, "Y": 420, "Width": 300, "Height": 60, "Text": "Resume", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"},
     {"Id": "PauseSettingsButton", "X": 810, "Y": 500, "Width": 300, "Height": 60, "Text": "Settings", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"},
+    {"Id": "TryAgainButton", "X": 810, "Y": 420, "Width": 300, "Height": 60, "Text": "Try again", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"},
+    {"Id": "GameOverMenuButton", "X": 810, "Y": 500, "Width": 300, "Height": 60, "Text": "Main menu", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"},
     {"Id": "LeaveGameButton", "X": 810, "Y": 580, "Width": 300, "Height": 60, "Text": "Leave game", "BackgroundColor": "#7D7B68", "HoverColor": "#5E5C4D", "TextColor": "Black"}
   ],
   "TextBoxes": [
