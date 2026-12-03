@@ -1,0 +1,10 @@
+{
+  "Tiles": [
+    { "Symbol": ".", "Name": "Floor",     "Color": "#D8D2C2", "Solid": false },
+    { "Symbol": "#", "Name": "Wall",      "Color": "#4A4A55", "Solid": true },
+    { "Symbol": "F", "Name": "Furniture", "Color": "#9C6B3E", "Solid": true },
+    { "Symbol": "S", "Name": "Shelf",     "Color": "#6E7B8B", "Solid": true },
+    { "Symbol": "P", "Name": "Spawn",     "Color": "#D8D2C2", "Solid": false, "Spawn": true },
+    { "Symbol": " ", "Name": "Empty",     "Color": "#1E1E23", "Solid": true }
+  ]
+}

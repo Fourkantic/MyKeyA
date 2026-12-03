@@ -1,69 +1,352 @@
 ﻿using System;
-using Ikeya.Entities;
+using System.Collections.Generic;
+using MyKeyA.Entities;
+using MyKeyA.World;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Content;
 using Microsoft.Xna.Framework.Graphics;
 
-namespace Ikeya
+namespace MyKeyA
 {
     internal sealed class GameManager : IDisposable
     {
+        // Every run starts in Data/Rooms/<StartRoomName>.json.
+        // In multiplayer every player loads their own copy, so all players need the same room files.
+        public const string StartRoomName = "start";
+
+        // One color per lobby slot (host first)
+        private static readonly Color[] PlayerColors =
+        {
+            Color.White,
+            new Color(255, 190, 60),  // orange
+            new Color(120, 220, 120), // green
+            new Color(240, 110, 170), // pink
+        };
+
         private readonly Server _server;
         private readonly Client _client;
-        private readonly Player _player;
 
-        private Texture2D _playerTexture;
+        private Player _localPlayer;
 
-        public GameManager(Vector2 playerStartingPosition)
+        // Other players' cubes, by player id
+        private readonly Dictionary<int, RemotePlayer> _remotePlayers = new();
+
+        // Player ids in lobby order when the run started, used to pick each remote player's color
+        private readonly List<int> _runPlayerIds = new();
+
+        private bool _isMultiplayerRun;
+        private int _localPlayerId = -1;
+
+        // Position sending: at most 30 times per second, only when something changed
+        // (plus a slow keep-alive so a lost "I stopped" message gets corrected)
+        private const float KeepAliveSeconds = 0.25f;
+        private float _positionSendTimer;
+        private float _timeSinceLastSend;
+        private ushort _positionSequence;
+        private Vector2 _lastSentPosition;
+        private Vector2 _lastSentVelocity;
+
+        private Texture2D _pixel;
+
+        public TileSet TileSet { get; private set; }
+        public Room CurrentRoom { get; private set; }
+        public Camera Camera { get; } = new Camera();
+
+        // Turned off by the room editor, which moves the camera itself
+        public bool CameraFollowsPlayer { get; set; } = true;
+
+        public bool IsMultiplayerRun => _isMultiplayerRun;
+
+        public Difficulty Difficulty { get; private set; } = Difficulty.Normal;
+
+        public Client Client => _client;
+
+        public GameManager()
         {
             _server = new Server();
             _client = new Client();
-            _player = new Player(playerStartingPosition);
+
+            _client.PositionsReceived += OnPositionsReceived;
+            _client.Disconnected += _ => _remotePlayers.Clear();
         }
 
         public void LoadContent(
             GraphicsDevice graphicsDevice,
             ContentManager content)
         {
-            _playerTexture = new Texture2D(graphicsDevice, 1, 1);
-            _playerTexture.SetData(new[] { Color.White });
+            _pixel = new Texture2D(graphicsDevice, 1, 1);
+            _pixel.SetData(new[] { Color.White });
+
+            TileSet = TileSet.Load();
         }
 
-        public void StartServer(int port = 9050)
+        // Called from the menu when a new run begins (singleplayer, or when the lobby countdown ends).
+        // roomRows is the room the host sent; null or empty = load Data/Rooms/start.json locally.
+        public void StartRun(Difficulty difficulty, string roomName = null, IReadOnlyList<string> roomRows = null)
         {
-            _server.Start(port);
+            Difficulty = difficulty;
+
+            _remotePlayers.Clear();
+            _runPlayerIds.Clear();
+            _positionSendTimer = 0f;
+            _timeSinceLastSend = 0f;
+
+            LobbyState lobby = _client.Lobby;
+            _isMultiplayerRun = lobby != null && _client.IsConnected;
+
+            int slot = 0;
+            if (_isMultiplayerRun)
+            {
+                _runPlayerIds.AddRange(lobby.PlayerIds);
+                _localPlayerId = lobby.LocalPlayerId;
+                slot = lobby.LocalPlayerIndex;
+            }
+            else
+            {
+                _localPlayerId = -1;
+            }
+
+            CurrentRoom = CreateRoomFromHost(roomName, roomRows)
+                ?? RoomStorage.Load(StartRoomName, TileSet)
+                ?? CreateFallbackRoom();
+
+            _localPlayer = new Player(CurrentRoom.GetSpawnPosition(slot, Player.Size), GetSlotColor(slot));
+            CameraFollowsPlayer = true;
+            UpdateCamera();
+
+            // Tell the others where we are right away instead of waiting for the first send interval
+            if (_isMultiplayerRun)
+                SendLocalPosition();
         }
 
-        public void StopServer()
+        // Leaving a run from the pause menu (or because the host left)
+        public void EndRun()
         {
+            LeaveLobby();
+            _isMultiplayerRun = false;
+            _localPlayerId = -1;
+            _runPlayerIds.Clear();
+            CurrentRoom = null;
+            _localPlayer = null;
+        }
+
+        // --- Multiplayer lobby --- //
+
+        // Starts a lobby server on this PC and joins it as the host
+        public bool HostLobby(string playerName, out string error)
+        {
+            LeaveLobby();
+
+            try
+            {
+                _server.Start(Server.DefaultPort);
+            }
+            catch (InvalidOperationException)
+            {
+                error = $"Couldn't host: port {Server.DefaultPort} is already in use.";
+                return false;
+            }
+
+            // Everyone plays in the host's copy of the start room, so edited rooms don't need copying around
+            _server.StartRoomProvider = () =>
+            {
+                Room room = RoomStorage.Load(StartRoomName, TileSet);
+                return room == null ? null : (room.Name, room.ToRows());
+            };
+
+            _client.Connect("127.0.0.1", Server.DefaultPort, playerName);
+            error = null;
+            return true;
+        }
+
+        public void JoinLobby(string host, int port, string playerName)
+        {
+            LeaveLobby();
+            _client.Connect(host, port, playerName);
+        }
+
+        // Leaves the current lobby. If we are hosting, this closes it for everyone.
+        public void LeaveLobby()
+        {
+            _client.Leave();
             _server.Stop();
+            _remotePlayers.Clear();
         }
 
-        public void ConnectToServer(
-            string host = "127.0.0.1",
-            int port = 9050,
-            string connectionKey = "MyGame-v1")
+        // Runs every frame, also while in menus, so the lobby keeps working
+        public void UpdateNetwork(GameTime gameTime)
         {
-            _client.Connect(host, port, connectionKey);
-        }
-
-        public void Update(GameTime gameTime)
-        {
-            _player.Update(gameTime);
-            _server.Update();
+            _server.Update((float)gameTime.ElapsedGameTime.TotalSeconds);
             _client.Update();
         }
 
-        public void Draw(SpriteBatch spriteBatch)
+        // --- Gameplay, only runs while playing --- //
+
+        // acceptInput is false while the window isn't focused, so keys don't get stuck held down
+        public void Update(GameTime gameTime, bool acceptInput)
         {
-            _player.Draw(spriteBatch, _playerTexture);
+            if (CurrentRoom == null)
+                return;
+
+            if (acceptInput)
+                _localPlayer.Update(gameTime, CurrentRoom);
+            else
+                _localPlayer.Stop();
+
+            foreach (RemotePlayer remote in _remotePlayers.Values)
+                remote.Update(gameTime);
+
+            if (_isMultiplayerRun && _client.IsConnected)
+                UpdatePositionSending((float)gameTime.ElapsedGameTime.TotalSeconds);
+
+            UpdateCamera();
+        }
+
+        // Sends at most 30 times per second, and only when the position or velocity changed.
+        // The keep-alive re-sends now and then in case the last message was lost.
+        private void UpdatePositionSending(float deltaTime)
+        {
+            _positionSendTimer += deltaTime;
+            _timeSinceLastSend += deltaTime;
+
+            if (_positionSendTimer < Server.PositionSendInterval)
+                return;
+
+            bool changed = _localPlayer.Position != _lastSentPosition || _localPlayer.Velocity != _lastSentVelocity;
+            if (changed || _timeSinceLastSend >= KeepAliveSeconds)
+                SendLocalPosition();
+        }
+
+        private void SendLocalPosition()
+        {
+            _positionSendTimer = 0f;
+            _timeSinceLastSend = 0f;
+            _positionSequence++;
+            _lastSentPosition = _localPlayer.Position;
+            _lastSentVelocity = _localPlayer.Velocity;
+
+            _client.SendPosition(
+                _positionSequence,
+                _localPlayer.Position.X, _localPlayer.Position.Y,
+                _localPlayer.Velocity.X, _localPlayer.Velocity.Y);
+        }
+
+        // Camera transform combined with the screen scaling, for drawing the world
+        public Matrix GetWorldTransform(Matrix screenScale) => Camera.Transform * screenScale;
+
+        // Expects a SpriteBatch begun with GetWorldTransform. showSpawns is for the room editor.
+        public void Draw(SpriteBatch spriteBatch, bool showSpawns = false)
+        {
+            if (CurrentRoom == null)
+                return;
+
+            CurrentRoom.Draw(spriteBatch, _pixel, Camera.VisibleArea, showSpawns);
+
+            foreach (RemotePlayer remote in _remotePlayers.Values)
+                remote.Draw(spriteBatch, _pixel);
+
+            // Local player last so it's always drawn on top
+            _localPlayer.Draw(spriteBatch, _pixel);
+        }
+
+        private void OnPositionsReceived(IReadOnlyList<PlayerPosition> positions)
+        {
+            if (!_isMultiplayerRun)
+                return;
+
+            var seen = new HashSet<int>();
+
+            foreach (PlayerPosition position in positions)
+            {
+                if (position.PlayerId == _localPlayerId)
+                    continue;
+
+                seen.Add(position.PlayerId);
+                var reported = new Vector2(position.X, position.Y);
+                var velocity = new Vector2(position.VelocityX, position.VelocityY);
+
+                if (_remotePlayers.TryGetValue(position.PlayerId, out RemotePlayer remote))
+                    remote.ApplyUpdate(position.Sequence, reported, velocity);
+                else
+                    _remotePlayers[position.PlayerId] = new RemotePlayer(
+                        position.PlayerId, position.Sequence, reported, velocity,
+                        GetSlotColor(_runPlayerIds.IndexOf(position.PlayerId)));
+            }
+
+            // Players missing from the update have left the game
+            var left = new List<int>();
+            foreach (int id in _remotePlayers.Keys)
+            {
+                if (!seen.Contains(id))
+                    left.Add(id);
+            }
+
+            foreach (int id in left)
+                _remotePlayers.Remove(id);
+        }
+
+        // --- Room changes (used by the room editor) --- //
+
+        public void SetRoom(Room room)
+        {
+            CurrentRoom = room;
+            EnsurePlayerIsFree();
+        }
+
+        // After an edit the player might be inside a wall or outside a shrunk room: move them to the spawn
+        public void EnsurePlayerIsFree()
+        {
+            if (CurrentRoom != null && _localPlayer != null &&
+                CurrentRoom.Collides(_localPlayer.Position, Player.Size))
+            {
+                _localPlayer.SetPosition(CurrentRoom.GetSpawnPosition(0, Player.Size));
+            }
+        }
+
+        private void UpdateCamera()
+        {
+            if (CameraFollowsPlayer && _localPlayer != null && CurrentRoom != null)
+                Camera.CenterOn(_localPlayer.Position + new Vector2(Player.Size / 2f), CurrentRoom.PixelSize);
+        }
+
+        // Builds the room the host sent. Returns null if there isn't one or it looks broken.
+        private Room CreateRoomFromHost(string name, IReadOnlyList<string> rows)
+        {
+            if (rows == null || rows.Count == 0 || rows.Count > Room.MaxSize)
+                return null;
+
+            foreach (string row in rows)
+            {
+                if (row == null || row.Length > Room.MaxSize)
+                    return null;
+            }
+
+            string roomName = RoomStorage.IsValidName(name) ? name : StartRoomName;
+            return Room.FromRows(roomName, rows, TileSet);
+        }
+
+        // Used when Data/Rooms/start.json is missing, so the game still runs
+        private Room CreateFallbackRoom()
+        {
+            var room = new Room(StartRoomName, 30, 17, TileSet);
+
+            TileType wall = TileSet.FirstSolid();
+            if (wall != null)
+                room.FillBorder(wall);
+
+            return room;
+        }
+
+        private static Color GetSlotColor(int slot)
+        {
+            return slot >= 0 && slot < PlayerColors.Length ? PlayerColors[slot] : Color.Gray;
         }
 
         public void Dispose()
         {
             _client.Dispose();
             _server.Dispose();
-            _playerTexture?.Dispose();
+            _pixel?.Dispose();
         }
     }
 }

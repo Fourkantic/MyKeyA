@@ -1,11 +1,14 @@
 using System.Collections.Generic;
 using Microsoft.Xna.Framework;
 
-namespace Ikeya.UI
+namespace MyKeyA.UI
 {
     public class UIConfig
     {
-        public List<ButtonData> Buttons { get; set; }
+        public List<ButtonData> Buttons { get; set; } = new();
+
+        // Uses the same fields as buttons; Text is the placeholder shown while empty
+        public List<ButtonData> TextBoxes { get; set; } = new();
     }
 
     public class ButtonData
@@ -17,22 +20,13 @@ namespace Ikeya.UI
         public int Height { get; set; }
         public string Text { get; set; }
         public string BackgroundColor { get; set; } = "White";
-        public string TextColor { get; set; } = "White";
+        public string TextColor { get; set; } = "Black";
         public string HoverColor { get; set; } = "Gray";
 
-        // Convert string to Monogame Color
+        // Converts a color name ("White") or hex code ("#7D7B68") to a MonoGame Color
         public Color GetColor(string colorName, Color defaultColor)
         {
-            if (string.IsNullOrEmpty(colorName)) return defaultColor;
-            var properties = typeof(Color).GetProperty(colorName);
-
-            if (properties != null)
-            {
-                return (Color)properties.GetValue(null, null);
-            }
-
-            // If color name is invalid or null, return the default color
-            return defaultColor;
+            return ColorParser.Parse(colorName, defaultColor);
         }
     }
 

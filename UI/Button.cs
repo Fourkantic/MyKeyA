@@ -3,7 +3,9 @@ using Microsoft.Xna.Framework.Graphics;
 using Microsoft.Xna.Framework.Input;
 using System;
 
-namespace Ikeya.UI
+#nullable enable
+
+namespace MyKeyA.UI
 {
     internal class Button
     {
@@ -20,6 +22,13 @@ namespace Ikeya.UI
         public Color BackgroundColor { get; set; }
         public Color TextColor { get; set; }
         public Color HoverColor { get; set; }
+        public Color DisabledColor { get; set; } = new Color(200, 200, 192);
+
+        // Disabled buttons are drawn greyed out and can't be clicked
+        public bool IsEnabled { get; set; } = true;
+
+        // Hidden buttons are neither drawn nor clickable
+        public bool IsVisible { get; set; } = true;
 
         public float Rotation { get; set; }
 
@@ -68,6 +77,14 @@ namespace Ikeya.UI
                 new Vector2(mouseState.X, mouseState.Y),
                 Matrix.Invert(ScaleMatrix));
 
+            if (!IsVisible || !IsEnabled)
+            {
+                _isHovering = false;
+                _pressed = false;
+                _previousMouseState = mouseState;
+                return;
+            }
+
             _isHovering = _rectangle.Contains(mousePosition);
 
             if (_isHovering &&
@@ -92,14 +109,17 @@ namespace Ikeya.UI
 
         public void Draw(SpriteBatch spriteBatch)
         {
+            if (!IsVisible)
+                return;
+
             if (IsHotspot)
             {
                 DrawHotspot(spriteBatch);
                 return;
             }
 
-            Color buttonColor = _isHovering
-                ? HoverColor
+            Color buttonColor = !IsEnabled ? DisabledColor
+                : _isHovering ? HoverColor
                 : BackgroundColor;
 
             spriteBatch.Draw(_texture, _rectangle, buttonColor);
@@ -109,7 +129,7 @@ namespace Ikeya.UI
                 _rectangle.X + (_rectangle.Width - textSize.X) / 2f,
                 _rectangle.Y + (_rectangle.Height - textSize.Y) / 2f);
 
-            spriteBatch.DrawString(_font, _text, textPosition, TextColor);
+            spriteBatch.DrawString(_font, _text, textPosition, IsEnabled ? TextColor : TextColor * 0.45f);
         }
 
         private void DrawHotspot(SpriteBatch spriteBatch)

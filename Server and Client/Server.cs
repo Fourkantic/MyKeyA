@@ -1,109 +1,338 @@
 ﻿using LiteNetLib;
 using LiteNetLib.Utils;
 using System;
+using System.Collections.Generic;
 
-namespace Ikeya
+namespace MyKeyA
 {
-    internal class Server : IDisposable
+    // Runs on the host's PC. Owns the lobby: who is in it, the difficulty and the start countdown.
+    // The host also connects to this server with its own Client, so every player is handled the same way.
+    internal sealed class Server : IDisposable
     {
-        private readonly EventBasedNetListener listener;
-        private readonly NetManager server;
+        public const int DefaultPort = 9050;
+        public const int MaxPlayers = 4;
+        public const int MinPlayersToStart = 2;
+        public const float CountdownSeconds = 3f;
+        public const string ConnectionKey = "MyKeyA-v3";
+        public const float PositionSendInterval = 1f / 30f; // clients send up to 30 times per second
+        public const int MaxRoomRows = 200;
 
-        private readonly string secretKey = "MyGame-v1";
+        private sealed class LobbyPlayer
+        {
+            public NetPeer Peer;
+            public byte Id;
+            public string Name;
 
-        public bool IsRunning { get; private set; }
+            // Latest position reported by this player's client (in game only)
+            public bool HasPosition;
+            public ushort Sequence;
+            public float X;
+            public float Y;
+            public float VelocityX;
+            public float VelocityY;
+        }
+
+        private readonly EventBasedNetListener _listener;
+        private readonly NetManager _server;
+        private readonly NetDataWriter _writer = new();
+
+        // Join order. The first player is the host.
+        private readonly List<LobbyPlayer> _players = new();
+
+        private Difficulty _difficulty;
+        private float _countdown = -1f;
+        private bool _gameStarted;
+        private byte _nextPlayerId;
+        private bool _positionsChanged;
+
+        // Set by the host's GameManager: returns the room everyone should play in (null = each client loads its own)
+        public Func<(string Name, string[] Rows)?> StartRoomProvider { get; set; }
+
+        public bool IsRunning => _server.IsRunning;
 
         public Server()
         {
-            listener = new EventBasedNetListener();
-            server = new NetManager(listener);
+            _listener = new EventBasedNetListener();
+            _server = new NetManager(_listener);
 
-            listener.ConnectionRequestEvent += request =>
+            _listener.ConnectionRequestEvent += OnConnectionRequest;
+
+            _listener.PeerConnectedEvent += peer => BroadcastLobbyState();
+
+            _listener.PeerDisconnectedEvent += (peer, info) => OnPeerDisconnected(peer);
+
+            _listener.NetworkReceiveEvent += (peer, reader, channel, deliveryMethod) =>
             {
-                if (server.ConnectedPeersCount < 4)
+                try
                 {
-                    request.AcceptIfKey(secretKey);
+                    HandleMessage(peer, reader);
                 }
-                else
+                finally
                 {
-                    request.Reject();
+                    reader.Recycle();
                 }
             };
-
-            listener.PeerConnectedEvent += peer =>
-            {
-                Console.WriteLine(
-                    $"Client connected: {peer.Address}:{peer.Port}");
-
-                var writer = new NetDataWriter();
-                writer.Put("Welcome to the server!");
-
-                peer.Send(
-                    writer,
-                    DeliveryMethod.ReliableOrdered);
-            };
-
-            listener.PeerDisconnectedEvent +=
-                (peer, disconnectInfo) =>
-                {
-                    Console.WriteLine(
-                        $"Client disconnected: {peer.Address}:{peer.Port}");
-                };
-
-            listener.NetworkReceiveEvent +=
-                (peer, reader, channel, deliveryMethod) =>
-                {
-                    try
-                    {
-                        string message = reader.GetString();
-
-                        Console.WriteLine(
-                            $"Received from {peer.Address}:{peer.Port}: {message}");
-
-                        var response = new NetDataWriter();
-                        response.Put("Server received: " + message);
-
-                        peer.Send(
-                            response,
-                            DeliveryMethod.ReliableOrdered);
-                    }
-                    finally
-                    {
-                        reader.Recycle();
-                    }
-                };
         }
 
-        public void Start(int port = 9050)
+        public void Start(int port = DefaultPort)
         {
             if (IsRunning)
                 return;
 
-            if (!server.Start(port))
-                throw new InvalidOperationException(
-                    $"Could not start server on port {port}.");
+            _players.Clear();
+            _difficulty = Difficulty.Normal;
+            _countdown = -1f;
+            _gameStarted = false;
+            _nextPlayerId = 0;
+            _positionsChanged = false;
 
-            IsRunning = true;
-
-            Console.WriteLine(
-                $"Server running on UDP port {port}");
-        }
-
-        public void Update()
-        {
-            if (IsRunning)
-                server.PollEvents();
+            if (!_server.Start(port))
+                throw new InvalidOperationException($"Could not start server on port {port}.");
         }
 
         public void Stop()
         {
+            if (IsRunning)
+                _server.Stop();
+
+            _players.Clear();
+        }
+
+        public void Update(float deltaTime)
+        {
             if (!IsRunning)
                 return;
 
-            server.Stop();
-            IsRunning = false;
+            _server.PollEvents();
+            UpdateCountdown(deltaTime);
+            BroadcastPositionsIfChanged();
+        }
 
-            Console.WriteLine("Server stopped.");
+        private void OnConnectionRequest(ConnectionRequest request)
+        {
+            string rejectReason = null;
+
+            if (_gameStarted)
+                rejectReason = "The game has already started.";
+            else if (_players.Count >= MaxPlayers)
+                rejectReason = "The lobby is full.";
+            else if (!request.Data.TryGetString(out string key) || key != ConnectionKey)
+                rejectReason = "Your game version doesn't match the host's.";
+
+            if (rejectReason != null)
+            {
+                _writer.Reset();
+                _writer.Put(rejectReason);
+                request.Reject(_writer);
+                return;
+            }
+
+            request.Data.TryGetString(out string name);
+
+            NetPeer peer = request.Accept();
+            _players.Add(new LobbyPlayer
+            {
+                Peer = peer,
+                Id = _nextPlayerId++,
+                Name = CleanName(name, _players.Count + 1),
+            });
+        }
+
+        private void OnPeerDisconnected(NetPeer peer)
+        {
+            _players.RemoveAll(p => p.Peer == peer);
+
+            if (_countdown >= 0f && _players.Count < MinPlayersToStart)
+                _countdown = -1f;
+
+            // Send a position update right away so everyone removes the player's cube
+            _positionsChanged = true;
+
+            BroadcastLobbyState();
+        }
+
+        private void HandleMessage(NetPeer peer, NetPacketReader reader)
+        {
+            if (!reader.TryGetByte(out byte typeByte))
+                return;
+
+            LobbyPlayer sender = _players.Find(p => p.Peer == peer);
+            if (sender == null)
+                return;
+
+            // Each client is in charge of its own cube, the server just remembers and forwards it
+            if ((MessageType)typeByte == MessageType.PlayerPosition)
+            {
+                if (_gameStarted &&
+                    reader.TryGetUShort(out ushort sequence) &&
+                    reader.TryGetFloat(out float x) && reader.TryGetFloat(out float y) &&
+                    reader.TryGetFloat(out float vx) && reader.TryGetFloat(out float vy) &&
+                    float.IsFinite(x) && float.IsFinite(y) && float.IsFinite(vx) && float.IsFinite(vy))
+                {
+                    sender.Sequence = sequence;
+                    sender.X = x;
+                    sender.Y = y;
+                    sender.VelocityX = vx;
+                    sender.VelocityY = vy;
+                    sender.HasPosition = true;
+                    _positionsChanged = true;
+                }
+                return;
+            }
+
+            // The remaining messages are host-only lobby actions
+            bool isHost = _players[0] == sender;
+            if (!isHost || _gameStarted)
+                return;
+
+            switch ((MessageType)typeByte)
+            {
+                case MessageType.RequestStart:
+                    if (_countdown < 0f && _players.Count >= MinPlayersToStart)
+                    {
+                        _countdown = CountdownSeconds;
+                        BroadcastLobbyState();
+                    }
+                    break;
+
+                case MessageType.CancelStart:
+                    if (_countdown >= 0f)
+                    {
+                        _countdown = -1f;
+                        BroadcastLobbyState();
+                    }
+                    break;
+
+                case MessageType.SetDifficulty:
+                    if (_countdown < 0f &&
+                        reader.TryGetByte(out byte difficulty) &&
+                        Enum.IsDefined(typeof(Difficulty), (int)difficulty))
+                    {
+                        _difficulty = (Difficulty)difficulty;
+                        BroadcastLobbyState();
+                    }
+                    break;
+            }
+        }
+
+        private void UpdateCountdown(float deltaTime)
+        {
+            if (_countdown < 0f)
+                return;
+
+            int secondsBefore = (int)MathF.Ceiling(_countdown);
+            _countdown -= deltaTime;
+
+            if (_countdown <= 0f)
+            {
+                _countdown = -1f;
+                _gameStarted = true;
+
+                _writer.Reset();
+                _writer.Put((byte)MessageType.StartGame);
+                _writer.Put((byte)_difficulty);
+                WriteStartRoom(_writer);
+                SendToAll(_writer, DeliveryMethod.ReliableOrdered);
+                _server.TriggerUpdate();
+            }
+            else if ((int)MathF.Ceiling(_countdown) != secondsBefore)
+            {
+                BroadcastLobbyState();
+            }
+        }
+
+        // Room name + rows. The rows can be large, ReliableOrdered splits them into several packets automatically.
+        private void WriteStartRoom(NetDataWriter writer)
+        {
+            (string Name, string[] Rows)? room = StartRoomProvider?.Invoke();
+
+            if (room == null || room.Value.Rows == null || room.Value.Rows.Length > MaxRoomRows)
+            {
+                writer.Put("");
+                writer.Put((ushort)0);
+                return;
+            }
+
+            writer.Put(room.Value.Name ?? "");
+            writer.Put((ushort)room.Value.Rows.Length);
+            foreach (string row in room.Value.Rows)
+                writer.Put(row);
+        }
+
+        // Forwards new positions the same frame they arrive instead of waiting for a timer
+        private void BroadcastPositionsIfChanged()
+        {
+            if (!_gameStarted || !_positionsChanged)
+                return;
+
+            _positionsChanged = false;
+
+            int count = _players.FindAll(p => p.HasPosition).Count;
+            if (count == 0)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.PlayerPositions);
+            _writer.Put((byte)count);
+
+            foreach (LobbyPlayer player in _players)
+            {
+                if (!player.HasPosition)
+                    continue;
+
+                _writer.Put(player.Id);
+                _writer.Put(player.Sequence);
+                _writer.Put(player.X);
+                _writer.Put(player.Y);
+                _writer.Put(player.VelocityX);
+                _writer.Put(player.VelocityY);
+            }
+
+            // Sequenced: may drop packets, but never delivers an older message after a newer one.
+            // Every message has everyone's latest state, so a dropped one is fixed by the next.
+            SendToAll(_writer, DeliveryMethod.Sequenced);
+
+            // Send now instead of waiting for LiteNetLib's next send cycle
+            _server.TriggerUpdate();
+        }
+
+        // Each player gets the same list, plus which entry is themselves
+        private void BroadcastLobbyState()
+        {
+            for (int i = 0; i < _players.Count; i++)
+            {
+                _writer.Reset();
+                _writer.Put((byte)MessageType.LobbyState);
+                _writer.Put((byte)i);
+                _writer.Put((byte)_players.Count);
+
+                foreach (LobbyPlayer player in _players)
+                {
+                    _writer.Put(player.Id);
+                    _writer.Put(player.Name);
+                }
+
+                _writer.Put((byte)_difficulty);
+                _writer.Put(_countdown);
+
+                _players[i].Peer.Send(_writer, DeliveryMethod.ReliableOrdered);
+            }
+        }
+
+        private void SendToAll(NetDataWriter writer, DeliveryMethod deliveryMethod)
+        {
+            foreach (LobbyPlayer player in _players)
+                player.Peer.Send(writer, deliveryMethod);
+        }
+
+        private static string CleanName(string name, int playerNumber)
+        {
+            name = name?.Trim() ?? "";
+
+            if (name.Length > GameSettings.MaxNameLength)
+                name = name.Substring(0, GameSettings.MaxNameLength);
+
+            return name.Length == 0 ? $"Player {playerNumber}" : name;
         }
 
         public void Dispose()
