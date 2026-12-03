@@ -169,7 +169,7 @@ namespace MyKeyA
                 SendLocalPosition();
         }
 
-        // Leaving a run from the pause menu (or because the host left)
+        // End a run after quit or host quitting
         public void EndRun()
         {
             LeaveLobby();
@@ -194,7 +194,6 @@ namespace MyKeyA
         }
 
         // --- Multiplayer lobby --- //
-
         // Starts a lobby server on this PC and joins it as the host
         public bool HostLobby(string playerName, out string error)
         {
@@ -204,14 +203,12 @@ namespace MyKeyA
             {
                 _server.Start(Server.DefaultPort);
             }
-            catch (InvalidOperationException)
+            catch (InvalidOperationException) // incase man har något öppet på porten redan, eller en server som inte stängdes
             {
                 error = $"Couldn't host: port {Server.DefaultPort} is already in use.";
                 return false;
             }
 
-            // Everyone plays in the host's copy of the start room (with its combat zones),
-            // so edited rooms don't need copying around
             _server.StartRoomProvider = () =>
             {
                 Room room = RoomStorage.Load(StartRoomName, TileSet);
@@ -222,7 +219,7 @@ namespace MyKeyA
                     room.Name,
                     room.ToRows(),
                     room.ZoneRowsOrNull() ?? Array.Empty<string>(),
-                    room.GetSavedZoneSettings()); // empty when there are no zones
+                    room.GetSavedZoneSettings()); // empty when no zones exist
             };
 
             _client.Connect("127.0.0.1", Server.DefaultPort, playerName);

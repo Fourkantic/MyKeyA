@@ -144,7 +144,7 @@ namespace MyKeyA
                 else
                     _menuManager.Update(gameTime, IsActive);
 
-                // Multiplayer can't pause for everyone: keep the world (and our position updates) running
+                // Multiplayer does not pause for everyone, keep the world running
                 if (_menuManager.IsInRun && _gameManager.IsMultiplayerRun)
                     _gameManager.Update(gameTime, acceptInput: false, _menuManager.ScaleMatrix);
                 else if (_menuManager.IsInRun)
