@@ -18,6 +18,9 @@ namespace MyKeyA.World
 
         // Players start the run on spawn tiles
         public bool Spawn { get; init; }
+
+        // The tile that seals a combat zone while a fight is on (see TileSet.BarrierTile)
+        public bool Barrier { get; init; }
     }
 
     // All tile types. The FIRST entry in tiles.json is the default tile:
@@ -31,6 +34,7 @@ namespace MyKeyA.World
             public string Color { get; set; }
             public bool Solid { get; set; }
             public bool Spawn { get; set; }
+            public bool Barrier { get; set; }
         }
 
         private sealed class TileSetFile
@@ -67,6 +71,7 @@ namespace MyKeyA.World
                     Color = ColorParser.Parse(data.Color, Microsoft.Xna.Framework.Color.Magenta),
                     Solid = data.Solid,
                     Spawn = data.Spawn,
+                    Barrier = data.Barrier,
                 };
 
                 tileSet._tiles.Add(tile);
@@ -83,6 +88,9 @@ namespace MyKeyA.World
         {
             return _bySymbol.TryGetValue(symbol, out TileType tile) ? tile : null;
         }
+
+        // Looks of the furniture that seals a combat zone: the first "Barrier" tile, or else the first solid one
+        public TileType BarrierTile => _tiles.Find(t => t.Barrier) ?? FirstSolid() ?? Default;
 
         // First tile marked solid, used for the editor's "Walls" button
         public TileType FirstSolid()

@@ -1,0 +1,13 @@
+{
+  "Floors": [
+    {
+      "Id": "store",
+      "Name": "The Store",
+      "EnemiesPerWave": { "Min": 3, "Max": 5 },
+      "EnemyPool": [
+        { "Enemy": "employee", "Weight": 3 },
+        { "Enemy": "wardrobe", "Weight": 1 }
+      ]
+    }
+  ]
+}

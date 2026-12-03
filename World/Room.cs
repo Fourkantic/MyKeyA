@@ -13,7 +13,19 @@ namespace MyKeyA.World
         public const int MinSize = 3;
         public const int MaxSize = 200;
 
+        // Combat zones are numbered 1..MaxZones; 0 means "not in a zone"
+        public const int MaxZones = 9;
+
         private TileType[,] _tiles; // [x, y]
+
+        // Invisible combat zone layer, same size as _tiles. Painted in the editor's Zones mode.
+        private byte[,] _zones;
+
+        private readonly Dictionary<int, ZoneSettings> _zoneSettings = new();
+
+        // Walkable tiles currently blocked by furniture because a combat zone is sealed.
+        // Not part of the saved room.
+        private readonly HashSet<Point> _barriers = new();
 
         public string Name { get; set; }
         public TileSet TileSet { get; }
@@ -28,6 +40,7 @@ namespace MyKeyA.World
             _tiles = new TileType[
                 Math.Clamp(width, MinSize, MaxSize),
                 Math.Clamp(height, MinSize, MaxSize)];
+            _zones = new byte[Width, Height];
 
             Fill(tileSet.Default);
         }
@@ -52,7 +65,8 @@ namespace MyKeyA.World
         }
 
         // Outside the room counts as solid, so nobody can leave it
-        public bool IsSolid(int x, int y) => !InBounds(x, y) || _tiles[x, y].Solid;
+        public bool IsSolid(int x, int y) =>
+            !InBounds(x, y) || _tiles[x, y].Solid || (_barriers.Count > 0 && _barriers.Contains(new Point(x, y)));
 
         public void FillBorder(TileType tile)
         {
@@ -76,17 +90,111 @@ namespace MyKeyA.World
             height = Math.Clamp(height, MinSize, MaxSize);
 
             var resized = new TileType[width, height];
+            var resizedZones = new byte[width, height];
             for (int x = 0; x < width; x++)
+            {
                 for (int y = 0; y < height; y++)
+                {
                     resized[x, y] = InBounds(x, y) ? _tiles[x, y] : TileSet.Default;
+                    resizedZones[x, y] = InBounds(x, y) ? _zones[x, y] : (byte)0;
+                }
+            }
 
             _tiles = resized;
+            _zones = resizedZones;
         }
 
         // Used by the editor's undo
         public TileType[,] CloneTiles() => (TileType[,])_tiles.Clone();
+        public byte[,] CloneZones() => (byte[,])_zones.Clone();
 
-        public void RestoreTiles(TileType[,] tiles) => _tiles = (TileType[,])tiles.Clone();
+        // Both come from the same snapshot, so they always have the same size
+        public void Restore(TileType[,] tiles, byte[,] zones)
+        {
+            _tiles = (TileType[,])tiles.Clone();
+            _zones = (byte[,])zones.Clone();
+        }
+
+        // --- Combat zones --- //
+
+        public int GetZone(int x, int y) => InBounds(x, y) ? _zones[x, y] : 0;
+
+        public void SetZone(int x, int y, int zone)
+        {
+            if (InBounds(x, y) && zone >= 0 && zone <= MaxZones)
+                _zones[x, y] = (byte)zone;
+        }
+
+        // Zone numbers that have at least one tile, lowest first
+        public List<int> GetUsedZones()
+        {
+            var used = new SortedSet<int>();
+            for (int x = 0; x < Width; x++)
+                for (int y = 0; y < Height; y++)
+                    if (_zones[x, y] != 0)
+                        used.Add(_zones[x, y]);
+
+            return new List<int>(used);
+        }
+
+        public List<Point> GetZoneTiles(int zone, bool walkableOnly)
+        {
+            return GetTilesWhere((x, y) => _zones[x, y] == zone && (!walkableOnly || !_tiles[x, y].Solid));
+        }
+
+        // Settings for a zone, created with defaults the first time it's asked for
+        public ZoneSettings GetZoneSettings(int zone)
+        {
+            if (!_zoneSettings.TryGetValue(zone, out ZoneSettings settings))
+            {
+                settings = new ZoneSettings { Id = zone };
+                _zoneSettings[zone] = settings;
+            }
+
+            return settings;
+        }
+
+        // True if a square at this position (top-left, in pixels) is completely inside the zone
+        public bool IsInsideZone(Vector2 position, float size, int zone)
+        {
+            float right = position.X + size - 0.001f;
+            float bottom = position.Y + size - 0.001f;
+
+            return ZoneAt(position.X, position.Y) == zone && ZoneAt(right, position.Y) == zone &&
+                   ZoneAt(position.X, bottom) == zone && ZoneAt(right, bottom) == zone;
+        }
+
+        private int ZoneAt(float pixelX, float pixelY) =>
+            GetZone((int)MathF.Floor(pixelX / TileSize), (int)MathF.Floor(pixelY / TileSize));
+
+        // Walkable tiles just outside the zone (touching it on a side). Filling these seals the zone.
+        public List<Point> GetZoneOpenings(int zone)
+        {
+            var openings = new HashSet<Point>();
+            Point[] sides = { new Point(1, 0), new Point(-1, 0), new Point(0, 1), new Point(0, -1) };
+
+            foreach (Point tile in GetZoneTiles(zone, walkableOnly: false))
+            {
+                foreach (Point side in sides)
+                {
+                    Point next = tile + side;
+                    if (InBounds(next.X, next.Y) && _zones[next.X, next.Y] != zone && !_tiles[next.X, next.Y].Solid)
+                        openings.Add(next);
+                }
+            }
+
+            return new List<Point>(openings);
+        }
+
+        // --- Barriers (sealed zone openings) --- //
+
+        public void SetBarriers(IEnumerable<Point> tiles)
+        {
+            _barriers.Clear();
+            _barriers.UnionWith(tiles);
+        }
+
+        public void ClearBarriers() => _barriers.Clear();
 
         // --- Collision --- //
 
@@ -106,19 +214,63 @@ namespace MyKeyA.World
             return false;
         }
 
+        // Moves a square (top-left position) by delta and returns where it ends up.
+        // One axis at a time so it slides along walls instead of sticking to them.
+        // Big moves (a laggy frame) are split into small steps so it can't skip through a wall.
+        public Vector2 MoveBox(Vector2 position, Vector2 delta, float size)
+        {
+            const float maxStep = TileSize / 4f;
+            int steps = Math.Max(1, (int)MathF.Ceiling(Math.Max(Math.Abs(delta.X), Math.Abs(delta.Y)) / maxStep));
+            Vector2 step = delta / steps;
+
+            for (int i = 0; i < steps; i++)
+            {
+                position.X = MoveAxis(position, step.X, isX: true, size);
+                position.Y = MoveAxis(position, step.Y, isX: false, size);
+            }
+
+            return position;
+        }
+
+        // Returns the new X (or Y). On a hit, the square is placed flush against the tile it ran into.
+        private float MoveAxis(Vector2 position, float amount, bool isX, float size)
+        {
+            if (amount == 0f)
+                return isX ? position.X : position.Y;
+
+            Vector2 moved = position + (isX ? new Vector2(amount, 0f) : new Vector2(0f, amount));
+            float value = isX ? moved.X : moved.Y;
+
+            if (!Collides(moved, size))
+                return value;
+
+            if (amount > 0f)
+            {
+                // Moving right/down: stop at the left/top edge of the tile we hit
+                float edge = MathF.Floor((value + size) / TileSize) * TileSize;
+                return edge - size;
+            }
+
+            // Moving left/up: stop at the right/bottom edge of the tile we hit
+            return (MathF.Floor(value / TileSize) + 1) * TileSize;
+        }
+
         // --- Spawns --- //
 
-        // Spawn tiles in reading order (left to right, top to bottom)
-        public List<Point> GetSpawnTiles()
+        // Player spawn tiles in reading order (left to right, top to bottom)
+        public List<Point> GetSpawnTiles() => GetTilesWhere((x, y) => _tiles[x, y].Spawn);
+
+        // Tiles in reading order that match
+        private List<Point> GetTilesWhere(Func<int, int, bool> match)
         {
-            var spawns = new List<Point>();
+            var tiles = new List<Point>();
 
             for (int y = 0; y < Height; y++)
                 for (int x = 0; x < Width; x++)
-                    if (_tiles[x, y].Spawn)
-                        spawns.Add(new Point(x, y));
+                    if (match(x, y))
+                        tiles.Add(new Point(x, y));
 
-            return spawns;
+            return tiles;
         }
 
         // Top-left position for a square of the given size, centered on this player slot's spawn tile.
@@ -149,7 +301,7 @@ namespace MyKeyA.World
             {
                 for (int y = top; y <= bottom; y++)
                 {
-                    TileType tile = _tiles[x, y];
+                    TileType tile = _barriers.Contains(new Point(x, y)) ? TileSet.BarrierTile : _tiles[x, y];
                     var rect = new Rectangle(x * TileSize, y * TileSize, TileSize, TileSize);
 
                     // Faint checkerboard on walkable tiles so movement is easy to see
@@ -184,6 +336,64 @@ namespace MyKeyA.World
             }
 
             return rows;
+        }
+
+        // Zone layer as text rows: '.' = no zone, '1'..'9' = zone number. Null when the room has no zones.
+        public string[] ZoneRowsOrNull()
+        {
+            if (GetUsedZones().Count == 0)
+                return null;
+
+            var rows = new string[Height];
+            var sb = new StringBuilder(Width);
+
+            for (int y = 0; y < Height; y++)
+            {
+                sb.Clear();
+                for (int x = 0; x < Width; x++)
+                    sb.Append(_zones[x, y] == 0 ? '.' : (char)('0' + _zones[x, y]));
+                rows[y] = sb.ToString();
+            }
+
+            return rows;
+        }
+
+        // Saved settings only for zones that still have tiles
+        public List<ZoneSettings> GetSavedZoneSettings()
+        {
+            var list = new List<ZoneSettings>();
+            foreach (int zone in GetUsedZones())
+                list.Add(GetZoneSettings(zone));
+
+            return list;
+        }
+
+        // Reads what ZoneRowsOrNull / GetSavedZoneSettings wrote. Anything unexpected is ignored.
+        public void LoadZones(IReadOnlyList<string> rows, IEnumerable<ZoneSettings> settings)
+        {
+            if (rows != null)
+            {
+                for (int y = 0; y < rows.Count && y < Height; y++)
+                {
+                    string row = rows[y] ?? "";
+                    for (int x = 0; x < row.Length && x < Width; x++)
+                    {
+                        char c = row[x];
+                        _zones[x, y] = c >= '1' && c <= (char)('0' + MaxZones) ? (byte)(c - '0') : (byte)0;
+                    }
+                }
+            }
+
+            if (settings != null)
+            {
+                foreach (ZoneSettings saved in settings)
+                {
+                    if (saved == null || saved.Id < 1 || saved.Id > MaxZones)
+                        continue;
+
+                    GetZoneSettings(saved.Id).Waves = Math.Clamp(saved.Waves, 1, ZoneSettings.MaxWaves);
+                }
+            }
         }
 
         // Unknown symbols and short rows become the default tile

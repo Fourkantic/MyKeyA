@@ -79,7 +79,7 @@ namespace MyKeyA
 
         protected override void Initialize()
         {
-            _gameManager = new GameManager();
+            _gameManager = new GameManager(_settings);
 
             _settings.ApplyAudio();
 
@@ -116,6 +116,10 @@ namespace MyKeyA
             bool escapePressed = IsActive && keys.IsKeyDown(Keys.Escape) && _previousKeys.IsKeyUp(Keys.Escape);
             _previousKeys = keys;
 
+            // Multiplayer team wipe: show it on top of whatever menu is open (pause, settings...)
+            if (_menuManager.IsInRun && _gameManager.IsTeamWiped && _menuManager.CurrentMenu != MenuManager.MenuState.TeamWiped)
+                _menuManager.OpenMenu(MenuManager.MenuState.TeamWiped);
+
             if (_menuManager.IsPlaying)
             {
                 // Esc closes the editor first; it only opens the pause menu when the editor wasn't open
@@ -126,9 +130,11 @@ namespace MyKeyA
                     _roomEditor.Update(gameTime, _menuManager.ScaleMatrix, IsActive);
 #endif
                 // The player can't move while the editor is open
-                _gameManager.Update(gameTime, IsActive && !IsEditorOpen);
+                _gameManager.Update(gameTime, IsActive && !IsEditorOpen, _menuManager.ScaleMatrix);
 
-                if (escapePressed && !editorWasOpen && !IsEditorOpen)
+                if (_gameManager.IsGameOver)
+                    _menuManager.OpenMenu(MenuManager.MenuState.GameOver);
+                else if (escapePressed && !editorWasOpen && !IsEditorOpen)
                     _menuManager.OpenMenu(MenuManager.MenuState.Paused);
             }
             else
@@ -138,9 +144,11 @@ namespace MyKeyA
                 else
                     _menuManager.Update(gameTime, IsActive);
 
-                // Multiplayer can't pause for everyone: keep the world (and our position updates) running
+                // Multiplayer does not pause for everyone, keep the world running
                 if (_menuManager.IsInRun && _gameManager.IsMultiplayerRun)
-                    _gameManager.Update(gameTime, acceptInput: false);
+                    _gameManager.Update(gameTime, acceptInput: false, _menuManager.ScaleMatrix);
+                else if (_menuManager.IsInRun)
+                    _gameManager.StopLocalPlayer();
             }
 
             base.Update(gameTime);
@@ -163,12 +171,15 @@ namespace MyKeyA
 #endif
                 _spriteBatch.End();
 
+                if (!IsEditorOpen)
+                    _gameManager.DrawHud(_spriteBatch, _menuManager.ScaleMatrix);
+
 #if DEBUG
                 if (IsEditorOpen)
                     _roomEditor.DrawUI(_spriteBatch);
 #endif
 
-                // Pause menu on top of the world
+                // Draw the pause menu on top of the world
                 if (_menuManager.ShowsWorldBehindMenu)
                     _menuManager.Draw(_spriteBatch);
             }

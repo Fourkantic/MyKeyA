@@ -21,6 +21,10 @@ namespace MyKeyA
         // Borderless fullscreen when true, a 1920x1200 window when false
         public bool Fullscreen { get; set; } = true;
 
+        // Saved as "Mouse" / "ArrowKeys" so the file stays readable
+        [JsonConverter(typeof(JsonStringEnumConverter))]
+        public AimMode AimMode { get; set; } = AimMode.Mouse;
+
         // Name shown in lobbies (falls back to "Player" when left empty)
         [JsonIgnore]
         public string DisplayName =>
@@ -91,6 +95,9 @@ namespace MyKeyA
             MasterVolume = Math.Clamp(MasterVolume, 0, 100);
             MusicVolume = Math.Clamp(MusicVolume, 0, 100);
             SfxVolume = Math.Clamp(SfxVolume, 0, 100);
+
+            if (!Enum.IsDefined(AimMode))
+                AimMode = AimMode.Mouse;
         }
     }
 }

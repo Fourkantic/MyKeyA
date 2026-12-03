@@ -13,9 +13,14 @@ namespace MyKeyA
         public const int MaxPlayers = 4;
         public const int MinPlayersToStart = 2;
         public const float CountdownSeconds = 3f;
-        public const string ConnectionKey = "MyKeyA-v3";
+        // Change this whenever network messages change, so older builds can't join and misread them
+        public const string ConnectionKey = "MyKeyA-v5";
         public const float PositionSendInterval = 1f / 30f; // clients send up to 30 times per second
         public const int MaxRoomRows = 200;
+
+        // Sanity limits for forwarded shots (normal values are far below these)
+        private const float MaxShotSpeed = 5000f;
+        private const float MaxShotRange = 5000f;
 
         private sealed class LobbyPlayer
         {
@@ -46,7 +51,7 @@ namespace MyKeyA
         private bool _positionsChanged;
 
         // Set by the host's GameManager: returns the room everyone should play in (null = each client loads its own)
-        public Func<(string Name, string[] Rows)?> StartRoomProvider { get; set; }
+        public Func<RoomData> StartRoomProvider { get; set; }
 
         public bool IsRunning => _server.IsRunning;
 
@@ -180,8 +185,46 @@ namespace MyKeyA
                 return;
             }
 
-            // The remaining messages are host-only lobby actions
+            if ((MessageType)typeByte == MessageType.ShotFired)
+            {
+                if (_gameStarted &&
+                    reader.TryGetFloat(out float sx) && reader.TryGetFloat(out float sy) &&
+                    reader.TryGetFloat(out float dx) && reader.TryGetFloat(out float dy) &&
+                    reader.TryGetFloat(out float speed) && reader.TryGetFloat(out float range))
+                {
+                    ForwardShot(sender, sx, sy, dx, dy, speed, range);
+                }
+                return;
+            }
+
             bool isHost = _players[0] == sender;
+
+            // Combat messages: forwarded as they are to everyone except the sender
+            switch ((MessageType)typeByte)
+            {
+                case MessageType.HostEvent:
+                case MessageType.HostState:
+                    if (isHost && _gameStarted)
+                    {
+                        DeliveryMethod method = typeByte == (byte)MessageType.HostState
+                            ? DeliveryMethod.Sequenced
+                            : DeliveryMethod.ReliableOrdered;
+                        Forward((MessageType)typeByte, sender, reader, method, addSenderId: false);
+                    }
+                    return;
+
+                case MessageType.PlayerEvent:
+                    if (_gameStarted)
+                        Forward(MessageType.PlayerEvent, sender, reader, DeliveryMethod.ReliableOrdered, addSenderId: true);
+                    return;
+
+                case MessageType.ReturnToLobby:
+                    if (isHost && _gameStarted)
+                        ReturnToLobby();
+                    return;
+            }
+
+            // The remaining messages are host-only lobby actions
             if (!isHost || _gameStarted)
                 return;
 
@@ -241,22 +284,43 @@ namespace MyKeyA
             }
         }
 
-        // Room name + rows. The rows can be large, ReliableOrdered splits them into several packets automatically.
+        // The rows can be large, ReliableOrdered splits them into several packets automatically.
+        // A room that is too big is sent empty, so everyone loads their own copy.
         private void WriteStartRoom(NetDataWriter writer)
         {
-            (string Name, string[] Rows)? room = StartRoomProvider?.Invoke();
+            RoomData room = StartRoomProvider?.Invoke();
+            bool usable = room?.Rows != null && room.Rows.Length <= MaxRoomRows && (room.ZoneRows?.Length ?? 0) <= MaxRoomRows;
+            RoomData.Write(writer, usable ? room : null);
+        }
 
-            if (room == null || room.Value.Rows == null || room.Value.Rows.Length > MaxRoomRows)
-            {
-                writer.Put("");
-                writer.Put((ushort)0);
-                return;
-            }
+        // Copies the rest of the message to everyone except the sender
+        private void Forward(MessageType type, LobbyPlayer sender, NetPacketReader reader, DeliveryMethod method, bool addSenderId)
+        {
+            _writer.Reset();
+            _writer.Put((byte)type);
+            if (addSenderId)
+                _writer.Put(sender.Id);
+            _writer.Put(reader.RawData, reader.Position, reader.AvailableBytes);
 
-            writer.Put(room.Value.Name ?? "");
-            writer.Put((ushort)room.Value.Rows.Length);
-            foreach (string row in room.Value.Rows)
-                writer.Put(row);
+            SendToAllExcept(sender, _writer, method);
+            _server.TriggerUpdate();
+        }
+
+        // The run is over: everyone goes back to the lobby and new players can join again
+        private void ReturnToLobby()
+        {
+            _gameStarted = false;
+            _countdown = -1f;
+            _positionsChanged = false;
+            foreach (LobbyPlayer player in _players)
+                player.HasPosition = false;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.ReturnedToLobby);
+            SendToAll(_writer, DeliveryMethod.ReliableOrdered);
+
+            BroadcastLobbyState();
+            _server.TriggerUpdate();
         }
 
         // Forwards new positions the same frame they arrive instead of waiting for a timer
@@ -296,6 +360,31 @@ namespace MyKeyA
             _server.TriggerUpdate();
         }
 
+        // Sends a shot to everyone except the shooter (who already has it). Broken values are dropped.
+        private void ForwardShot(LobbyPlayer shooter, float x, float y, float dx, float dy, float speed, float range)
+        {
+            if (!float.IsFinite(x) || !float.IsFinite(y) || !float.IsFinite(dx) || !float.IsFinite(dy) ||
+                !float.IsFinite(speed) || !float.IsFinite(range))
+                return;
+
+            float length = MathF.Sqrt(dx * dx + dy * dy);
+            if (length < 0.001f)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.PlayerShot);
+            _writer.Put(shooter.Id);
+            _writer.Put(x);
+            _writer.Put(y);
+            _writer.Put(dx / length);
+            _writer.Put(dy / length);
+            _writer.Put(Math.Clamp(speed, 0f, MaxShotSpeed));
+            _writer.Put(Math.Clamp(range, 0f, MaxShotRange));
+
+            SendToAllExcept(shooter, _writer, DeliveryMethod.ReliableUnordered);
+            _server.TriggerUpdate();
+        }
+
         // Each player gets the same list, plus which entry is themselves
         private void BroadcastLobbyState()
         {
@@ -323,6 +412,15 @@ namespace MyKeyA
         {
             foreach (LobbyPlayer player in _players)
                 player.Peer.Send(writer, deliveryMethod);
+        }
+
+        private void SendToAllExcept(LobbyPlayer except, NetDataWriter writer, DeliveryMethod deliveryMethod)
+        {
+            foreach (LobbyPlayer player in _players)
+            {
+                if (player != except)
+                    player.Peer.Send(writer, deliveryMethod);
+            }
         }
 
         private static string CleanName(string name, int playerNumber)

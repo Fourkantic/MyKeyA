@@ -24,6 +24,8 @@ namespace MyKeyA.UI
             Lobby,
             Playing,
             Paused,
+            GameOver,
+            TeamWiped,
         }
 
         // Menus are laid out on a virtual resolution, then scaled and centered to fit the window
@@ -45,6 +47,8 @@ namespace MyKeyA.UI
             { MenuState.Settings, ("Settings", 170f) },
             { MenuState.Lobby, ("Lobby", 140f) },
             { MenuState.Paused, ("Paused", 280f) },
+            { MenuState.GameOver, ("You died", 280f) },
+            { MenuState.TeamWiped, ("Team wiped", 280f) },
         };
 
         // Previously opened menus, so Back always returns to where the player came from
@@ -74,8 +78,9 @@ namespace MyKeyA.UI
         // (or Settings opened from it) is showing
         public bool IsInRun { get; private set; }
 
-        // The pause menu is drawn on top of the game world
-        public bool ShowsWorldBehindMenu => CurrentMenu == MenuState.Paused;
+        // The pause and game over menus are drawn on top of the game world
+        public bool ShowsWorldBehindMenu =>
+            CurrentMenu == MenuState.Paused || CurrentMenu == MenuState.GameOver || CurrentMenu == MenuState.TeamWiped;
 
         // Shown on the Multiplayer and Join screens (errors, "Joining lobby...")
         public string StatusMessage { get; set; } = "";
@@ -157,6 +162,15 @@ namespace MyKeyA.UI
             IsInRun = false;
         }
 
+        // Multiplayer team wipe: straight to the lobby screen, with Main menu > Multiplayer behind it
+        // so "Leave" works as usual
+        public void ReturnToLobbyFromRun()
+        {
+            LeaveRun();
+            OpenMenu(MenuState.Multiplayer);
+            OpenMenu(MenuState.Lobby);
+        }
+
         public void NextNetwork()
         {
             if (_networks.Count > 0)
@@ -218,8 +232,8 @@ namespace MyKeyA.UI
         {
             spriteBatch.Begin(transformMatrix: _scaleMatrix);
 
-            // Pause menu: fade the game world behind it (oversized so it also covers the letterbox bars)
-            if (CurrentMenu == MenuState.Paused)
+            // Pause / game over: fade the game world behind it (oversized so it also covers the letterbox bars)
+            if (ShowsWorldBehindMenu)
                 spriteBatch.Draw(_pixel, new Rectangle(-VirtualWidth, -VirtualHeight, VirtualWidth * 3, VirtualHeight * 3), Color.White * 0.7f);
 
             if (Titles.TryGetValue(CurrentMenu, out var title))
@@ -242,6 +256,10 @@ namespace MyKeyA.UI
 
                 case MenuState.Lobby:
                     DrawLobby(spriteBatch);
+                    break;
+
+                case MenuState.TeamWiped:
+                    DrawCentered(spriteBatch, _menuFont, "Everyone is down. Back to the lobby...", 420f, MutedTextColor);
                     break;
 
                 case MenuState.Paused:
@@ -276,6 +294,8 @@ namespace MyKeyA.UI
             DrawCenteredAt(spriteBatch, _menuFont, $"{_settings.SfxVolume}%", valueCenterX, 580f, TextColor);
 
             DrawLabel(spriteBatch, "Display", labelX, 660f);
+
+            DrawLabel(spriteBatch, "Aiming", labelX, 740f);
         }
 
         private void DrawLobby(SpriteBatch spriteBatch)

@@ -24,6 +24,7 @@ namespace MyKeyA.Entities
 
         public int Id { get; }
         public Vector2 Position { get; private set; }
+        public Vector2 Center => Position + new Vector2(Player.Size / 2f);
         public Color Color { get; }
 
         public RemotePlayer(int id, ushort sequence, Vector2 position, Vector2 velocity, Color color)
@@ -66,12 +67,15 @@ namespace MyKeyA.Entities
             Position = Vector2.Lerp(Position, predicted, t);
         }
 
-        public void Draw(SpriteBatch spriteBatch, Texture2D texture)
+        // isDead: reported by that player's own game (CombatSync)
+        public void Draw(SpriteBatch spriteBatch, Texture2D texture, bool isDead)
         {
+            Color color = isDead ? Player.DeadTint(Color) : Color;
+
             spriteBatch.Draw(
                 texture,
                 new Rectangle((int)MathF.Round(Position.X), (int)MathF.Round(Position.Y), Player.Size, Player.Size),
-                Color);
+                color);
         }
 
         // Sequence numbers wrap around at 65535, so compare by the shorter distance

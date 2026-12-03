@@ -20,6 +20,13 @@ namespace MyKeyA
         public event Action<StartGameInfo> GameStarted;
         public event Action<string> Disconnected;
         public event Action<IReadOnlyList<PlayerPosition>> PositionsReceived;
+        public event Action<RemoteShot> ShotReceived;
+
+        // Combat messages, read by CombatSync. The reader is only valid during the call.
+        public event Action<NetDataReader> HostEventReceived;
+        public event Action<NetDataReader> HostStateReceived;
+        public event Action<int, NetDataReader> PlayerEventReceived; // sender's player id, message
+        public event Action ReturnedToLobby;
 
         // Null until the server has sent the first lobby update
         public LobbyState Lobby { get; private set; }
@@ -133,6 +140,47 @@ namespace MyKeyA
             _client.TriggerUpdate();
         }
 
+        // Sent by GameManager when the local player fires. Reliable so other players don't miss shots.
+        public void SendShot(float x, float y, float directionX, float directionY, float speed, float range)
+        {
+            if (_serverPeer == null)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)MessageType.ShotFired);
+            _writer.Put(x);
+            _writer.Put(y);
+            _writer.Put(directionX);
+            _writer.Put(directionY);
+            _writer.Put(speed);
+            _writer.Put(range);
+            _serverPeer.Send(_writer, DeliveryMethod.ReliableUnordered);
+            _client.TriggerUpdate();
+        }
+
+        // --- Combat messages (see MessageType.HostEvent etc.) --- //
+
+        public void SendHostEvent(NetDataWriter payload) => SendPayload(MessageType.HostEvent, payload, DeliveryMethod.ReliableOrdered);
+
+        public void SendHostState(NetDataWriter payload) => SendPayload(MessageType.HostState, payload, DeliveryMethod.Sequenced);
+
+        public void SendPlayerEvent(NetDataWriter payload) => SendPayload(MessageType.PlayerEvent, payload, DeliveryMethod.ReliableOrdered);
+
+        // Host only: ends the run for everyone and goes back to the lobby
+        public void RequestReturnToLobby() => SendSimple(MessageType.ReturnToLobby);
+
+        private void SendPayload(MessageType type, NetDataWriter payload, DeliveryMethod method)
+        {
+            if (_serverPeer == null)
+                return;
+
+            _writer.Reset();
+            _writer.Put((byte)type);
+            _writer.Put(payload.Data, 0, payload.Length);
+            _serverPeer.Send(_writer, method);
+            _client.TriggerUpdate();
+        }
+
         public void Update()
         {
             if (_client.IsRunning)
@@ -175,14 +223,24 @@ namespace MyKeyA
 
                 case MessageType.StartGame:
                     var difficulty = (Difficulty)reader.GetByte();
-                    string roomName = reader.GetString();
-                    int rowCount = reader.GetUShort();
+                    GameStarted?.Invoke(new StartGameInfo(difficulty, RoomData.Read(reader)));
+                    break;
 
-                    var rows = new List<string>(rowCount);
-                    for (int i = 0; i < rowCount; i++)
-                        rows.Add(reader.GetString());
+                case MessageType.HostEvent:
+                    HostEventReceived?.Invoke(reader);
+                    break;
 
-                    GameStarted?.Invoke(new StartGameInfo(difficulty, roomName, rows));
+                case MessageType.HostState:
+                    HostStateReceived?.Invoke(reader);
+                    break;
+
+                case MessageType.PlayerEvent:
+                    int senderId = reader.GetByte();
+                    PlayerEventReceived?.Invoke(senderId, reader);
+                    break;
+
+                case MessageType.ReturnedToLobby:
+                    ReturnedToLobby?.Invoke();
                     break;
 
                 case MessageType.PlayerPositions:
@@ -196,6 +254,14 @@ namespace MyKeyA
                             reader.GetFloat(), reader.GetFloat()));
 
                     PositionsReceived?.Invoke(positions);
+                    break;
+
+                case MessageType.PlayerShot:
+                    ShotReceived?.Invoke(new RemoteShot(
+                        reader.GetByte(),
+                        reader.GetFloat(), reader.GetFloat(),
+                        reader.GetFloat(), reader.GetFloat(),
+                        reader.GetFloat(), reader.GetFloat()));
                     break;
             }
         }

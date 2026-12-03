@@ -75,12 +75,17 @@ namespace MyKeyA.UI
         internal Button _sfxDownButton;
         internal Button _sfxUpButton;
         internal Button _fullscreenButton;
+        internal Button _aimModeButton;
         internal Button _settingsBackButton;
 
         // Pause menu (Esc while playing)
         internal Button _resumeButton;
         internal Button _pauseSettingsButton;
         internal Button _leaveGameButton;
+
+        // Game over (singleplayer death)
+        internal Button _tryAgainButton;
+        internal Button _gameOverMenuButton;
 
         // Other buttons
         internal Button _backButton;
@@ -181,6 +186,7 @@ namespace MyKeyA.UI
             {
                 case MenuState.Settings:
                     _fullscreenButton.SetText(_settings.Fullscreen ? "Fullscreen: On" : "Fullscreen: Off");
+                    _aimModeButton.SetText(_settings.AimMode == AimMode.Mouse ? "Aim: Mouse" : "Aim: Arrow keys");
                     _masterDownButton.IsEnabled = _settings.MasterVolume > 0;
                     _masterUpButton.IsEnabled = _settings.MasterVolume < 100;
                     _musicDownButton.IsEnabled = _settings.MusicVolume > 0;
@@ -312,11 +318,24 @@ namespace MyKeyA.UI
                 _game.ApplyDisplayMode();
                 _settings.Save();
             };
+            _aimModeButton.OnClick = () =>
+            {
+                _settings.AimMode = _settings.AimMode == AimMode.Mouse ? AimMode.ArrowKeys : AimMode.Mouse;
+                _settings.Save();
+            };
             _settingsBackButton.OnClick = () => _menuManager.Back();
 
             // Pause menu
             _resumeButton.OnClick = () => _menuManager.Back();
             _pauseSettingsButton.OnClick = () => _menuManager.OpenMenu(MenuState.Settings);
+            // Game over: a new run on the same difficulty, or back to the main menu
+            _tryAgainButton.OnClick = () => StartGame(_gameManager.Difficulty);
+            _gameOverMenuButton.OnClick = () =>
+            {
+                _gameManager.EndRun();
+                _menuManager.LeaveRun();
+            };
+
             _leaveGameButton.OnClick = () =>
             {
                 _gameManager.EndRun(); // in multiplayer this leaves the lobby (and closes it if we're the host)
@@ -360,8 +379,18 @@ namespace MyKeyA.UI
 
             client.GameStarted += info =>
             {
-                _gameManager.StartRun(info.Difficulty, info.RoomName, info.Rows);
+                _gameManager.StartRun(info.Difficulty, info.Room);
                 _menuManager.StartGame();
+            };
+
+            // Team wipe: the host ended the run, everyone goes back to the lobby together
+            client.ReturnedToLobby += () =>
+            {
+                if (!_menuManager.IsInRun)
+                    return;
+
+                _gameManager.ClearRun();
+                _menuManager.ReturnToLobbyFromRun();
             };
 
             client.Disconnected += reason =>
@@ -425,6 +454,7 @@ namespace MyKeyA.UI
             _menuButtons[MenuState.Difficulty] = new[] { _normalButton, _hardButton, _backButton };
             _menuButtons[MenuState.ExitConfirm] = new[] { _exitYesButton, _exitNoButton };
             _menuButtons[MenuState.Paused] = new[] { _resumeButton, _pauseSettingsButton, _leaveGameButton };
+            _menuButtons[MenuState.GameOver] = new[] { _tryAgainButton, _gameOverMenuButton };
             _menuButtons[MenuState.Multiplayer] = new[] { _hostButton, _joinButton, _backButton };
             _menuButtons[MenuState.Join] = new[] { _pasteCodeButton, _joinLobbyButton, _joinBackButton };
             _menuButtons[MenuState.Lobby] = new[]
@@ -436,7 +466,7 @@ namespace MyKeyA.UI
                 _masterDownButton, _masterUpButton,
                 _musicDownButton, _musicUpButton,
                 _sfxDownButton, _sfxUpButton,
-                _fullscreenButton, _settingsBackButton,
+                _fullscreenButton, _aimModeButton, _settingsBackButton,
             };
 
             _menuTextBoxes[MenuState.Join] = new[] { _lobbyCodeTextBox };
