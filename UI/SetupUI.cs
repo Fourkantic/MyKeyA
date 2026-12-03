@@ -379,8 +379,18 @@ namespace MyKeyA.UI
 
             client.GameStarted += info =>
             {
-                _gameManager.StartRun(info.Difficulty, info.RoomName, info.Rows);
+                _gameManager.StartRun(info.Difficulty, info.Room);
                 _menuManager.StartGame();
+            };
+
+            // Team wipe: the host ended the run, everyone goes back to the lobby together
+            client.ReturnedToLobby += () =>
+            {
+                if (!_menuManager.IsInRun)
+                    return;
+
+                _gameManager.ClearRun();
+                _menuManager.ReturnToLobbyFromRun();
             };
 
             client.Disconnected += reason =>

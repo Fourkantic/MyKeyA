@@ -116,6 +116,10 @@ namespace MyKeyA
             bool escapePressed = IsActive && keys.IsKeyDown(Keys.Escape) && _previousKeys.IsKeyUp(Keys.Escape);
             _previousKeys = keys;
 
+            // Multiplayer team wipe: show it on top of whatever menu is open (pause, settings...)
+            if (_menuManager.IsInRun && _gameManager.IsTeamWiped && _menuManager.CurrentMenu != MenuManager.MenuState.TeamWiped)
+                _menuManager.OpenMenu(MenuManager.MenuState.TeamWiped);
+
             if (_menuManager.IsPlaying)
             {
                 // Esc closes the editor first; it only opens the pause menu when the editor wasn't open
@@ -175,7 +179,7 @@ namespace MyKeyA
                     _roomEditor.DrawUI(_spriteBatch);
 #endif
 
-                // Pause menu on top of the world
+                // Draw the pause menu on top of the world
                 if (_menuManager.ShowsWorldBehindMenu)
                     _menuManager.Draw(_spriteBatch);
             }

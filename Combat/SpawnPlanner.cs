@@ -8,11 +8,11 @@ namespace MyKeyA.Combat
     // Decides where a wave's enemies appear (a pattern, or random tiles) and which enemies they are
     internal static class SpawnPlanner
     {
-        // Enemies don't appear right on top of the player when there's room elsewhere
+        // Enemies don't appear right on top of a player when there's room elsewhere
         private const float MinDistanceFromPlayer = Room.TileSize * 3f;
 
         public static List<(Point Tile, EnemyType Type)> PlanWave(
-            Room room, int zone, Vector2 playerCenter, FloorData floor, CombatData data, Random rng)
+            Room room, int zone, IReadOnlyList<Vector2> playerCenters, FloorData floor, CombatData data, Random rng)
         {
             var wave = new List<(Point, EnemyType)>();
 
@@ -20,8 +20,7 @@ namespace MyKeyA.Combat
             if (zoneTiles.Count == 0)
                 return wave;
 
-            List<Point> candidates = zoneTiles.FindAll(t =>
-                Vector2.Distance(TileCenter(t), playerCenter) >= MinDistanceFromPlayer);
+            List<Point> candidates = zoneTiles.FindAll(t => IsFarFromPlayers(TileCenter(t), playerCenters));
             if (candidates.Count == 0)
                 candidates = zoneTiles;
 
@@ -33,6 +32,17 @@ namespace MyKeyA.Combat
                 wave.Add((spot, RollEnemy(floor, data, rng)));
 
             return wave;
+        }
+
+        private static bool IsFarFromPlayers(Vector2 point, IReadOnlyList<Vector2> playerCenters)
+        {
+            foreach (Vector2 center in playerCenters)
+            {
+                if (Vector2.Distance(point, center) < MinDistanceFromPlayer)
+                    return false;
+            }
+
+            return true;
         }
 
         public static Vector2 TileCenter(Point tile) =>

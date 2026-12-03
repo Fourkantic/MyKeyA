@@ -25,6 +25,7 @@ namespace MyKeyA.UI
             Playing,
             Paused,
             GameOver,
+            TeamWiped,
         }
 
         // Menus are laid out on a virtual resolution, then scaled and centered to fit the window
@@ -47,6 +48,7 @@ namespace MyKeyA.UI
             { MenuState.Lobby, ("Lobby", 140f) },
             { MenuState.Paused, ("Paused", 280f) },
             { MenuState.GameOver, ("You died", 280f) },
+            { MenuState.TeamWiped, ("Team wiped", 280f) },
         };
 
         // Previously opened menus, so Back always returns to where the player came from
@@ -77,7 +79,8 @@ namespace MyKeyA.UI
         public bool IsInRun { get; private set; }
 
         // The pause and game over menus are drawn on top of the game world
-        public bool ShowsWorldBehindMenu => CurrentMenu == MenuState.Paused || CurrentMenu == MenuState.GameOver;
+        public bool ShowsWorldBehindMenu =>
+            CurrentMenu == MenuState.Paused || CurrentMenu == MenuState.GameOver || CurrentMenu == MenuState.TeamWiped;
 
         // Shown on the Multiplayer and Join screens (errors, "Joining lobby...")
         public string StatusMessage { get; set; } = "";
@@ -157,6 +160,15 @@ namespace MyKeyA.UI
             _history.Clear();
             CurrentMenu = MenuState.MainMenu;
             IsInRun = false;
+        }
+
+        // Multiplayer team wipe: straight to the lobby screen, with Main menu > Multiplayer behind it
+        // so "Leave" works as usual
+        public void ReturnToLobbyFromRun()
+        {
+            LeaveRun();
+            OpenMenu(MenuState.Multiplayer);
+            OpenMenu(MenuState.Lobby);
         }
 
         public void NextNetwork()
@@ -244,6 +256,10 @@ namespace MyKeyA.UI
 
                 case MenuState.Lobby:
                     DrawLobby(spriteBatch);
+                    break;
+
+                case MenuState.TeamWiped:
+                    DrawCentered(spriteBatch, _menuFont, "Everyone is down. Back to the lobby...", 420f, MutedTextColor);
                     break;
 
                 case MenuState.Paused:

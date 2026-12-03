@@ -7,12 +7,21 @@ namespace MyKeyA.Entities
 {
     // An enemy in a combat zone. Its stats come from an EnemyType (Data/enemies.json).
     // For now every type walks straight toward the player; no pathfinding, so furniture can block it.
+    // In multiplayer only the host moves enemies (Update); the other players' copies glide to
+    // the positions the host sends (UpdateMirror).
     internal sealed class Enemy
     {
         private const float HitFlashSeconds = 0.1f;
 
         // Blinks in place before it starts moving and can be hit, so spawns are never a surprise hit
         private const float SpawnSeconds = 0.6f;
+
+        // Mirror copies: how fast the drawn enemy catches up to the host's position, and when to jump instead
+        private const float MirrorCorrectionSpeed = 15f;
+        private const float MirrorSnapDistance = 200f;
+
+        // Same on every player's machine, picked by the host
+        public ushort Id { get; }
 
         public EnemyType Type { get; }
         public int Size => Type.Size;
@@ -28,25 +37,47 @@ namespace MyKeyA.Entities
 
         private float _hitFlash;
         private float _spawnTimer = SpawnSeconds;
+        private Vector2 _mirrorTarget;
 
-        public Enemy(EnemyType type, Vector2 center)
+        public Enemy(ushort id, EnemyType type, Vector2 center)
         {
+            Id = id;
             Type = type;
             Health = type.Health;
             Position = center - new Vector2(type.Size / 2f);
+            _mirrorTarget = Position;
+        }
+
+        // Mirror copies only: the host's latest position and health for this enemy.
+        // Health only goes down, so a slightly old message can't undo a hit we already counted.
+        public void ApplyHostState(Vector2 position, int health)
+        {
+            _mirrorTarget = position;
+            Health = System.Math.Min(Health, health);
+        }
+
+        // Mirror copies only: blink while spawning, then glide toward the host's position
+        public void UpdateMirror(float deltaTime)
+        {
+            TickTimers(deltaTime);
+
+            if (Vector2.DistanceSquared(Position, _mirrorTarget) > MirrorSnapDistance * MirrorSnapDistance)
+            {
+                Position = _mirrorTarget;
+                return;
+            }
+
+            float t = 1f - System.MathF.Exp(-MirrorCorrectionSpeed * deltaTime);
+            Position = Vector2.Lerp(Position, _mirrorTarget, t);
         }
 
         // Walks toward target (a world point), stopping once it touches a square of targetSize there
         public void Update(float deltaTime, Room room, Vector2 target, float targetSize)
         {
-            if (_spawnTimer > 0f)
-            {
-                _spawnTimer -= deltaTime;
+            bool wasSpawning = IsSpawning;
+            TickTimers(deltaTime);
+            if (wasSpawning)
                 return;
-            }
-
-            if (_hitFlash > 0f)
-                _hitFlash -= deltaTime;
 
             Vector2 toTarget = target - Center;
             float touchDistance = (Size + targetSize) / 2f;
@@ -56,6 +87,15 @@ namespace MyKeyA.Entities
 
             toTarget.Normalize();
             Position = room.MoveBox(Position, toTarget * Type.Speed * deltaTime, Size);
+        }
+
+        private void TickTimers(float deltaTime)
+        {
+            if (_spawnTimer > 0f)
+                _spawnTimer -= deltaTime;
+
+            if (_hitFlash > 0f)
+                _hitFlash -= deltaTime;
         }
 
         // Small pushes (used to keep enemies from stacking), still blocked by walls

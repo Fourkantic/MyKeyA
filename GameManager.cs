@@ -34,8 +34,21 @@ namespace MyKeyA
         // Bullets flying in the current room. Only our own for now: shots aren't sent over the network yet.
         private readonly List<Projectile> _projectiles = new();
 
-        // Combat zones and their enemies. Singleplayer only for now: multiplayer needs the host to run them.
+        // Combat zones and their enemies. In multiplayer the host's game runs them and CombatSync
+        // copies them to everyone else.
         private EncounterManager _encounters;
+        private CombatSync _combatSync;
+
+        private bool _isHost;
+
+        // Multiplayer health: what we last told the others, and who is dead (by player id)
+        private int _lastSentHealth = -1;
+        private readonly HashSet<int> _deadPlayers = new();
+        private readonly List<Vector2> _otherLivingPlayers = new();
+
+        // Multiplayer team wipe: everyone is dead. The host sends everyone back to the lobby after a moment.
+        private const float TeamWipeSeconds = 3f;
+        private float _teamWipeTimer;
 
         // Other players' cubes, by player id
         private readonly Dictionary<int, RemotePlayer> _remotePlayers = new();
@@ -97,20 +110,27 @@ namespace MyKeyA
             _hudFont = content.Load<SpriteFont>("Fonts/MenuFont");
             TileSet = TileSet.Load();
             _encounters = new EncounterManager(CombatData.Load());
+
+            _combatSync = new CombatSync(_client, _encounters);
+            _combatSync.PlayerHealthReceived += OnPlayerHealthReceived;
         }
 
         // Called from the menu when a new run begins (singleplayer, or when the lobby countdown ends).
-        // roomRows is the room the host sent; null or empty = load Data/Rooms/start.json locally.
-        public void StartRun(Difficulty difficulty, string roomName = null, IReadOnlyList<string> roomRows = null)
+        // hostRoom is the room the host sent; null or without rows = load Data/Rooms/start.json locally.
+        public void StartRun(Difficulty difficulty, RoomData hostRoom = null)
         {
             Difficulty = difficulty;
 
             _remotePlayers.Clear();
             _runPlayerIds.Clear();
             _projectiles.Clear();
+            _deadPlayers.Clear();
             _timeSinceDeath = 0f;
             _positionSendTimer = 0f;
             _timeSinceLastSend = 0f;
+            _lastSentHealth = -1;
+            _otherLivingPlayers.Clear();
+            _teamWipeTimer = TeamWipeSeconds;
 
             LobbyState lobby = _client.Lobby;
             _isMultiplayerRun = lobby != null && _client.IsConnected;
@@ -120,18 +140,26 @@ namespace MyKeyA
             {
                 _runPlayerIds.AddRange(lobby.PlayerIds);
                 _localPlayerId = lobby.LocalPlayerId;
+                _isHost = lobby.IsHost;
                 slot = lobby.LocalPlayerIndex;
             }
             else
             {
                 _localPlayerId = -1;
+                _isHost = false;
             }
 
-            CurrentRoom = CreateRoomFromHost(roomName, roomRows)
+            CurrentRoom = CreateRoomFromHost(hostRoom)
                 ?? RoomStorage.Load(StartRoomName, TileSet)
                 ?? CreateFallbackRoom();
 
             _localPlayer = new Player(CurrentRoom.GetSpawnPosition(slot, Player.Size), GetSlotColor(slot));
+
+            if (_isMultiplayerRun)
+                _combatSync.Start();
+            else
+                _combatSync.Stop();
+
             ResetEncounters();
             CameraFollowsPlayer = true;
             UpdateCamera();
@@ -145,13 +173,24 @@ namespace MyKeyA
         public void EndRun()
         {
             LeaveLobby();
+            ClearRun();
+        }
+
+        // Forgets the run. Also used on its own when a multiplayer run ends for everyone (team wipe)
+        // and we're back in the lobby, still connected.
+        public void ClearRun()
+        {
+            _combatSync.Stop();
             _isMultiplayerRun = false;
+            _isHost = false;
             _localPlayerId = -1;
             _runPlayerIds.Clear();
+            _remotePlayers.Clear();
+            _deadPlayers.Clear();
+            _encounters.Reset(null, EncounterRole.Off, null);
             CurrentRoom = null;
             _localPlayer = null;
             _projectiles.Clear();
-            _encounters.Reset(null, enabled: false);
         }
 
         // --- Multiplayer lobby --- //
@@ -171,11 +210,19 @@ namespace MyKeyA
                 return false;
             }
 
-            // Everyone plays in the host's copy of the start room, so edited rooms don't need copying around
+            // Everyone plays in the host's copy of the start room (with its combat zones),
+            // so edited rooms don't need copying around
             _server.StartRoomProvider = () =>
             {
                 Room room = RoomStorage.Load(StartRoomName, TileSet);
-                return room == null ? null : (room.Name, room.ToRows());
+                if (room == null)
+                    return null;
+
+                return new RoomData(
+                    room.Name,
+                    room.ToRows(),
+                    room.ZoneRowsOrNull() ?? Array.Empty<string>(),
+                    room.GetSavedZoneSettings()); // empty when there are no zones
             };
 
             _client.Connect("127.0.0.1", Server.DefaultPort, playerName);
@@ -238,9 +285,20 @@ namespace MyKeyA
                 _localPlayer.Stop();
             }
 
-            // Fights wait while the window is unfocused or the editor is open
-            if (acceptInput)
-                _encounters.Update(deltaTime, _localPlayer);
+            // Singleplayer fights wait while the window is unfocused or the editor is open.
+            // In multiplayer the world can't pause for everyone, so they always run.
+            if (acceptInput || _isMultiplayerRun)
+            {
+                CollectOtherLivingPlayers();
+                _encounters.Update(deltaTime, _otherLivingPlayers);
+            }
+
+            if (_isMultiplayerRun && _client.IsConnected)
+            {
+                _combatSync.Update(deltaTime);
+                SendHealthIfChanged();
+                UpdateTeamWipe(deltaTime);
+            }
 
             UpdateProjectiles(deltaTime);
 
@@ -257,6 +315,54 @@ namespace MyKeyA
         // In multiplayer a dead player waits for the next floor instead (revive isn't built yet).
         public bool IsGameOver =>
             !_isMultiplayerRun && _localPlayer != null && _localPlayer.IsDead && _timeSinceDeath >= DeathPauseSeconds;
+
+        // Multiplayer: everyone is dead. Every player works this out from the health messages; Game1 shows
+        // the "Team wiped" screen until the host's return to the lobby arrives.
+        public bool IsTeamWiped =>
+            _isMultiplayerRun && _localPlayer != null && _localPlayer.IsDead && _otherLivingPlayers.Count == 0;
+
+        private void CollectOtherLivingPlayers()
+        {
+            _otherLivingPlayers.Clear();
+            foreach (RemotePlayer remote in _remotePlayers.Values)
+            {
+                if (!_deadPlayers.Contains(remote.Id))
+                    _otherLivingPlayers.Add(remote.Center);
+            }
+        }
+
+        private void SendHealthIfChanged()
+        {
+            if (_localPlayer.Health == _lastSentHealth)
+                return;
+
+            _lastSentHealth = _localPlayer.Health;
+            _combatSync.SendHealth(_localPlayer.Health);
+        }
+
+        // Kept by player id, so it also covers players whose first position hasn't arrived yet
+        private void OnPlayerHealthReceived(int playerId, int health)
+        {
+            if (health <= 0)
+                _deadPlayers.Add(playerId);
+            else
+                _deadPlayers.Remove(playerId);
+        }
+
+        // Host: a moment after the team wipe, sends everyone back to the lobby
+        private void UpdateTeamWipe(float deltaTime)
+        {
+            if (!_isHost || !IsTeamWiped)
+                return;
+
+            // Counts down once; the request is sent the frame it reaches zero
+            if (_teamWipeTimer > 0f)
+            {
+                _teamWipeTimer -= deltaTime;
+                if (_teamWipeTimer <= 0f)
+                    _client.RequestReturnToLobby();
+            }
+        }
 
         // Called while the singleplayer pause menu is open (the world is frozen, but held input must be dropped)
         public void StopLocalPlayer()
@@ -277,10 +383,11 @@ namespace MyKeyA
         }
 
         // Every combat zone in the current room becomes un-fought again and all enemies and barriers go away.
-        // Used for new runs, room changes and the editor. Singleplayer only for now.
+        // Used for new runs, room changes and the editor.
         public void ResetEncounters()
         {
-            _encounters.Reset(CurrentRoom, enabled: !_isMultiplayerRun);
+            EncounterRole role = _isMultiplayerRun && !_isHost ? EncounterRole.Mirror : EncounterRole.Authority;
+            _encounters.Reset(CurrentRoom, role, _localPlayer);
         }
 
         private void SendShot(Projectile shot)
@@ -358,7 +465,7 @@ namespace MyKeyA
             CurrentRoom.Draw(spriteBatch, _pixel, Camera.VisibleArea, showSpawns);
 
             foreach (RemotePlayer remote in _remotePlayers.Values)
-                remote.Draw(spriteBatch, _pixel);
+                remote.Draw(spriteBatch, _pixel, _deadPlayers.Contains(remote.Id));
 
             _encounters.Draw(spriteBatch, _pixel);
 
@@ -461,8 +568,9 @@ namespace MyKeyA
         }
 
         // Builds the room the host sent. Returns null if there isn't one or it looks broken.
-        private Room CreateRoomFromHost(string name, IReadOnlyList<string> rows)
+        private Room CreateRoomFromHost(RoomData data)
         {
+            IReadOnlyList<string> rows = data?.Rows;
             if (rows == null || rows.Count == 0 || rows.Count > Room.MaxSize)
                 return null;
 
@@ -472,8 +580,10 @@ namespace MyKeyA
                     return null;
             }
 
-            string roomName = RoomStorage.IsValidName(name) ? name : StartRoomName;
-            return Room.FromRows(roomName, rows, TileSet);
+            string roomName = RoomStorage.IsValidName(data.Name) ? data.Name : StartRoomName;
+            Room room = Room.FromRows(roomName, rows, TileSet);
+            room.LoadZones(data.ZoneRows, data.ZoneSettings);
+            return room;
         }
 
         // Used when Data/Rooms/start.json is missing, so the game still runs

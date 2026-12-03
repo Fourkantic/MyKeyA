@@ -78,6 +78,12 @@ namespace MyKeyA.Combat
 
         public EnemyType GetEnemy(string id) => _enemies[id];
 
+        public bool TryGetEnemy(string id, out EnemyType type)
+        {
+            type = null;
+            return id != null && _enemies.TryGetValue(id, out type);
+        }
+
         public static CombatData Load()
         {
             var data = new CombatData();

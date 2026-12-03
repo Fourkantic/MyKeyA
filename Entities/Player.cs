@@ -236,12 +236,15 @@ namespace MyKeyA.Entities
             return direction;
         }
 
+        // How a dead cube looks (ours and the other players')
+        public static Color DeadTint(Color color) => Color.Lerp(color, Color.Black, 0.6f) * 0.5f;
+
         public void Draw(SpriteBatch spriteBatch, Texture2D texture)
         {
             Color color = Color;
 
             if (IsDead)
-                color = Color.Lerp(Color, Color.Black, 0.6f) * 0.5f;
+                color = DeadTint(Color);
             else if (IsInvulnerable && (int)(_invulnerableTimer * 12f) % 2 == 0)
                 color = Color * 0.35f; // blink while invulnerable
 
